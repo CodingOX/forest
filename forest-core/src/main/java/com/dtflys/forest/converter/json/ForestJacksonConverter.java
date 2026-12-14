@@ -55,6 +55,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Type;
 import java.nio.charset.Charset;
 import java.text.DateFormat;
@@ -257,9 +258,13 @@ public class ForestJacksonConverter implements ForestJsonConverter {
         final ObjectMapper objectMapper = getMapper();
         final JavaType javaType = objectMapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class);
         final Map<String, Object> map = objectMapper.convertValue(obj, javaType);
-        final Method[] methods = ReflectUtils.getMethods(obj.getClass());
+        final Method[] methods = obj.getClass().getMethods();
         for (int i = 0; i < methods.length; i++) {
             final Method method = methods[i];
+            final int modifiers = method.getModifiers();
+            if (!Modifier.isPublic(modifiers) || Modifier.isStatic(modifiers)) {
+                continue;
+            }
             if (Lazy.class.isAssignableFrom(method.getReturnType()) && method.getParameters().length == 0) {
                 final String name = method.getName();
                 if (!NameUtils.isGetter(name)) {
@@ -267,6 +272,9 @@ public class ForestJacksonConverter implements ForestJsonConverter {
                 }
                 final String propName = NameUtils.propNameFromGetter(name);
                 if (!map.containsKey(propName)) {
+                    continue;
+                }
+                if (options != null && options.shouldExclude(propName)) {
                     continue;
                 }
                 try {

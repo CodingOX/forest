@@ -29,6 +29,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.alibaba.fastjson2.JSONReader;
 import com.alibaba.fastjson2.JSONWriter;
 import com.alibaba.fastjson2.TypeReference;
+import com.alibaba.fastjson2.annotation.JSONField;
 import com.dtflys.forest.converter.ConvertOptions;
 import com.dtflys.forest.exceptions.ForestConvertException;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
@@ -37,10 +38,14 @@ import com.dtflys.forest.http.Lazy;
 import com.dtflys.forest.utils.ForestDataType;
 import com.dtflys.forest.utils.NameUtils;
 import com.dtflys.forest.utils.ReflectUtils;
+import com.dtflys.forest.utils.StringUtils;
 
 import java.io.InputStream;
+import java.lang.annotation.Annotation;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Type;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -218,8 +223,8 @@ public class ForestFastjson2Converter implements ForestJsonConverter {
         }
         final JSONObject jsonObject = (JSONObject) Optional.ofNullable(JSON.toJSON(obj)).orElse(new JSONObject());
         // fastjson2 2.0.6x 的 JSON.toJSON(obj) 会把 Lazy Lambda 属性误转为含循环引用的 JSONObject，
-        // 此处按 ForestJacksonConverter 的策略通过 getter 还原原始 Lazy 实例后再执行延迟求值，保证对新旧 fastjson2 均兼容
-        final Map<String, Object> lazyProps = extractLazyProperties(obj);
+        // 此处按 ForestJacksonConverter 的策略通过公开 getter 还原原始 Lazy 实例后再执行延迟求值，保证对新旧 fastjson2 均兼容
+        final Map<String, Object> lazyProps = extractLazyProperties(obj, jsonObject, options);
         final Map<String, Object> map = new LinkedHashMap<>();
         if (!jsonObject.isEmpty()) {
             for (final Map.Entry<String, Object> entry : jsonObject.entrySet()) {
@@ -244,31 +249,126 @@ public class ForestFastjson2Converter implements ForestJsonConverter {
     }
 
     /**
-     * 通过公开无参 getter 提取 POJO 上声明为 {@link Lazy} 类型的属性，避免 fastjson2 将 Lambda 误序列化为 JSONObject
+     * 仅针对实际参与序列化且未被排除的公开无参 getter 提取 POJO 上的 {@link Lazy} 属性，
+     * 避免调用非公开/静态/已排除 getter，并兼容 {@code @JSONField(name / serialize)} 别名配置
      */
-    private static Map<String, Object> extractLazyProperties(final Object obj) {
-        final Method[] methods = ReflectUtils.getMethods(obj.getClass());
+    private static Map<String, Object> extractLazyProperties(
+            final Object obj, final JSONObject jsonObject, final ConvertOptions options) {
+        if (jsonObject.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        final Class<?> objClass = obj.getClass();
+        final Method[] methods = objClass.getMethods();
         Map<String, Object> lazyProps = null;
         for (final Method method : methods) {
-            if (Lazy.class.isAssignableFrom(method.getReturnType()) && method.getParameterCount() == 0) {
-                final String methodName = method.getName();
-                if (!NameUtils.isGetter(methodName)) {
-                    continue;
-                }
-                try {
-                    final Object val = method.invoke(obj);
-                    if (val instanceof Lazy) {
-                        if (lazyProps == null) {
-                            lazyProps = new LinkedHashMap<>();
-                        }
-                        lazyProps.put(NameUtils.propNameFromGetter(methodName), val);
+            final int modifiers = method.getModifiers();
+            if (!Modifier.isPublic(modifiers) || Modifier.isStatic(modifiers)) {
+                continue;
+            }
+            if (!Lazy.class.isAssignableFrom(method.getReturnType()) || method.getParameterCount() != 0) {
+                continue;
+            }
+            final String methodName = method.getName();
+            if (!NameUtils.isGetter(methodName)) {
+                continue;
+            }
+            final String propName = NameUtils.propNameFromGetter(methodName);
+            if (StringUtils.isEmpty(propName)) {
+                continue;
+            }
+            final String serializedName = resolveSerializedPropertyName(objClass, method, propName);
+            if (serializedName == null || !jsonObject.containsKey(serializedName)) {
+                continue;
+            }
+            if (options != null && options.shouldExclude(serializedName)) {
+                continue;
+            }
+            try {
+                if (!Modifier.isPublic(method.getDeclaringClass().getModifiers())) {
+                    try {
+                        method.setAccessible(true);
+                    } catch (RuntimeException ignored) {
+                        continue;
                     }
-                } catch (IllegalAccessException | InvocationTargetException e) {
-                    throw new ForestRuntimeException(e);
                 }
+                final Object val = method.invoke(obj);
+                if (val instanceof Lazy) {
+                    if (lazyProps == null) {
+                        lazyProps = new LinkedHashMap<>();
+                    }
+                    lazyProps.put(serializedName, val);
+                }
+            } catch (IllegalAccessException | InvocationTargetException e) {
+                throw new ForestRuntimeException(e);
             }
         }
         return lazyProps != null ? lazyProps : Collections.emptyMap();
+    }
+
+    private static String resolveSerializedPropertyName(final Class<?> objClass, final Method getter, final String propName) {
+        final JSONField methodAnno = getter.getAnnotation(JSONField.class);
+        if (methodAnno != null) {
+            if (!methodAnno.serialize()) {
+                return null;
+            }
+            if (StringUtils.isNotEmpty(methodAnno.name())) {
+                return methodAnno.name();
+            }
+        }
+        final String legacyMethodName = resolveLegacyFastjsonFieldName(getter.getAnnotations());
+        if (legacyMethodName != null) {
+            return legacyMethodName.isEmpty() ? null : legacyMethodName;
+        }
+        final Field field = findField(objClass, propName);
+        if (field != null) {
+            final JSONField fieldAnno = field.getAnnotation(JSONField.class);
+            if (fieldAnno != null) {
+                if (!fieldAnno.serialize()) {
+                    return null;
+                }
+                if (StringUtils.isNotEmpty(fieldAnno.name())) {
+                    return fieldAnno.name();
+                }
+            }
+            final String legacyFieldName = resolveLegacyFastjsonFieldName(field.getAnnotations());
+            if (legacyFieldName != null) {
+                return legacyFieldName.isEmpty() ? null : legacyFieldName;
+            }
+        }
+        return propName;
+    }
+
+    /**
+     * 零依赖兼容 POJO 上标注的 fastjson 1.x {@code com.alibaba.fastjson.annotation.JSONField}：
+     * 返回 {@code null} 表示无有效覆写，返回空串表示 {@code serialize=false}，否则返回别名
+     */
+    private static String resolveLegacyFastjsonFieldName(final Annotation[] annotations) {
+        for (final Annotation annotation : annotations) {
+            if ("com.alibaba.fastjson.annotation.JSONField".equals(annotation.annotationType().getName())) {
+                try {
+                    final Object serialize = annotation.annotationType().getMethod("serialize").invoke(annotation);
+                    if (Boolean.FALSE.equals(serialize)) {
+                        return "";
+                    }
+                    final Object name = annotation.annotationType().getMethod("name").invoke(annotation);
+                    if (name instanceof String && StringUtils.isNotEmpty((String) name)) {
+                        return (String) name;
+                    }
+                } catch (ReflectiveOperationException ignored) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Field findField(final Class<?> objClass, final String propName) {
+        for (final Field field : ReflectUtils.getFields(objClass)) {
+            if (propName.equals(field.getName())) {
+                return field;
+            }
+        }
+        return null;
     }
 
     @Override

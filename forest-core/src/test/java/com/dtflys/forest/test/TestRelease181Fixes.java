@@ -13,11 +13,13 @@ import com.dtflys.forest.utils.URLUtils;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import org.apache.commons.io.IOUtils;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -193,13 +195,39 @@ public class TestRelease181Fixes {
         assertThat(redirected307.getMethod()).isEqualTo("POST");
         assertThat(redirected307.getBody().readUtf8()).isEqualTo(payload);
 
-        // 308 无 Location 头时不应 NPE
-        server.enqueue(new MockResponse().setResponseCode(308).setBody("NO-LOCATION"));
-        ForestResponse<String> noLocRes = Forest.get("http://localhost:" + server.getPort() + "/no-loc")
-                .setAutoRedirection(true)
-                .execute(new TypeReference<ForestResponse<String>>() {});
-        assertThat(noLocRes.getStatusCode()).isEqualTo(308);
-        assertThat(noLocRes.isRedirection()).isTrue();
+        // 308 无 Location 头时不应 NPE，且双后端的字符串与流式读取均保持未提前关闭、无二次请求
+        for (String backend : new String[]{"okhttp3", "httpclient"}) {
+            ForestConfiguration conf = ForestConfiguration.createConfiguration();
+            conf.setBackendName(backend);
+
+            int reqBeforeStr = server.getRequestCount();
+            server.enqueue(new MockResponse().setResponseCode(308).setBody("NO-LOCATION-STR-" + backend));
+            ForestResponse<String> noLocRes = conf.get("http://localhost:" + server.getPort() + "/no-loc-str")
+                    .setAutoRedirection(true)
+                    .execute(new TypeReference<ForestResponse<String>>() {});
+            assertThat(noLocRes.getStatusCode()).isEqualTo(308);
+            assertThat(noLocRes.isRedirection()).isTrue();
+            assertThat(noLocRes.readAsString()).isEqualTo("NO-LOCATION-STR-" + backend);
+            assertThat(server.getRequestCount() - reqBeforeStr).isEqualTo(1);
+
+            int reqBeforeStream = server.getRequestCount();
+            server.enqueue(new MockResponse().setResponseCode(308).setBody("NO-LOCATION-STREAM-" + backend));
+            ForestResponse<InputStream> noLocStreamRes = conf.get("http://localhost:" + server.getPort() + "/no-loc-stream")
+                    .setAutoRedirection(true)
+                    .execute(new TypeReference<ForestResponse<InputStream>>() {});
+            try {
+                assertThat(noLocStreamRes.getStatusCode()).isEqualTo(308);
+                assertThat(noLocStreamRes.isRedirection()).isTrue();
+                assertThat(noLocStreamRes.isClosed()).isFalse();
+                try (InputStream in = noLocStreamRes.getInputStream()) {
+                    assertThat(IOUtils.toString(in, StandardCharsets.UTF_8))
+                            .isEqualTo("NO-LOCATION-STREAM-" + backend);
+                }
+            } finally {
+                noLocStreamRes.close();
+            }
+            assertThat(server.getRequestCount() - reqBeforeStream).isEqualTo(1);
+        }
     }
 
     /**

@@ -3,8 +3,12 @@ package com.dtflys.forest.test.converter;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.TypeReference;
 import com.alibaba.fastjson2.annotation.JSONField;
+import com.dtflys.forest.config.ForestConfiguration;
+import com.dtflys.forest.converter.ConvertOptions;
 import com.dtflys.forest.converter.json.ForestFastjson2Converter;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
+import com.dtflys.forest.http.ForestRequest;
+import com.dtflys.forest.http.Lazy;
 import com.dtflys.forest.test.http.model.Cause;
 import com.dtflys.forest.test.http.model.FormListParam;
 import com.dtflys.forest.test.model.Coordinate;
@@ -20,6 +24,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static junit.framework.Assert.assertEquals;
 import static junit.framework.Assert.assertNotNull;
@@ -307,5 +312,67 @@ public class TestForestFastjson2Converter extends JSONConverter {
         assertNotNull(testJsonObj);
         assertEquals("foo", testJsonObj.getName());
         assertDateEquals("2020-10-10 10:12:00", testJsonObj.getDate(), "yyyy-MM-dd hh:mm:ss");
+    }
+
+    public static class LazyReflectionPojo {
+        final AtomicInteger publicCalls = new AtomicInteger(0);
+        final AtomicInteger privateCalls = new AtomicInteger(0);
+        final AtomicInteger ignoredCalls = new AtomicInteger(0);
+        final AtomicInteger excludedCalls = new AtomicInteger(0);
+        final AtomicInteger aliasedCalls = new AtomicInteger(0);
+
+        private final Lazy<String> publicToken = req -> "pub-val";
+        private final Lazy<String> privateToken = req -> "priv-val";
+        private final Lazy<String> ignoredToken = req -> "ignored-val";
+        private final Lazy<String> excludedToken = req -> "excluded-val";
+
+        @JSONField(name = "aliased_token")
+        private final Lazy<String> aliasedToken = req -> "alias-val";
+
+        public Lazy<String> getPublicToken() {
+            publicCalls.incrementAndGet();
+            return publicToken;
+        }
+
+        private Lazy<String> getPrivateToken() {
+            privateCalls.incrementAndGet();
+            return privateToken;
+        }
+
+        @JSONField(serialize = false)
+        public Lazy<String> getIgnoredToken() {
+            ignoredCalls.incrementAndGet();
+            return ignoredToken;
+        }
+
+        public Lazy<String> getExcludedToken() {
+            excludedCalls.incrementAndGet();
+            return excludedToken;
+        }
+
+        public Lazy<String> getAliasedToken() {
+            aliasedCalls.incrementAndGet();
+            return aliasedToken;
+        }
+    }
+
+    @Test
+    public void testConvertObjectToMapLazyVisibilityExcludeAndAlias() {
+        ForestFastjson2Converter converter = new ForestFastjson2Converter();
+        ForestRequest<?> request = ForestConfiguration.createConfiguration().get("http://localhost/lazy-test");
+        LazyReflectionPojo pojo = new LazyReflectionPojo();
+        ConvertOptions options = ConvertOptions.defaultOptions().exclude("excludedToken");
+
+        Map<String, Object> result = converter.convertObjectToMap(pojo, request, options);
+
+        assertThat(result)
+                .containsEntry("publicToken", "pub-val")
+                .containsEntry("aliased_token", "alias-val")
+                .doesNotContainKeys("privateToken", "ignoredToken", "excludedToken", "aliasedToken");
+        // 私有 getter 与 @JSONField(serialize=false) getter 不得被调用；
+        // 被 ConvertOptions 排除的属性仅在 JSON.toJSON 阶段访问 1 次，不得在 extractLazyProperties 中二次调用
+        assertThat(pojo.privateCalls.get()).isEqualTo(0);
+        assertThat(pojo.ignoredCalls.get()).isEqualTo(0);
+        assertThat(pojo.excludedCalls.get()).isEqualTo(1);
     }
 }

@@ -282,11 +282,12 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
     @Override
     public ForestRequest<T> redirectionRequest() {
         if (isRedirection() && request != null) {
+            // 先校验存在有效 Location 再进入关闭流程，避免无 Location 的 3xx 在退回普通响应前提前关闭流
+            final String location = getRedirectionLocation();
+            if (StringUtils.isBlank(location)) {
+                return null;
+            }
             try {
-                final String location = getRedirectionLocation();
-                if (StringUtils.isBlank(location)) {
-                    return null;
-                }
                 final ForestRequest<T> redirectRequest = request.clone();
                 redirectRequest.clearQueries();
                 redirectRequest.setUrl(location);
