@@ -95,7 +95,7 @@
 		<maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
 		<surefire.excludedGroups></surefire.excludedGroups>
 		<protobuf.version>3.25.9</protobuf.version>
-		<assertj.version>3.13.2</assertj.version>
+		<assertj.version>3.27.7</assertj.version>
 	</properties>
 
 	<modules>
