@@ -32,14 +32,14 @@ public class URLEncoder {
     private static final char[] PATH_EXCLUDED_CHARACTERS = {'-', '.', '_', '+', '!', '(', ')', '[', ']', '*', '/', ':', '?', '=', '$', '@', '&', '~'};
 
     /**
-     * 查询参数值中不会被编码的字符集
+     * 查询参数值中不会被编码的字符集（移除 '+'，确保 '+' 编码为 %2B 避免服务端解码为空格）
      */
-    private static final char[] QUERY_VALUE_EXCLUDED_CHARACTERS = {'-', '.', '_', '+', '!', '(', ')', '[', ']', ',', '*', '/', ':', '?', '=', '~'};
+    private static final char[] QUERY_VALUE_EXCLUDED_CHARACTERS = {'-', '.', '_', '!', '(', ')', '[', ']', ',', '*', '/', ':', '?', '=', '~'};
 
     /**
      * (带不转义大括号的) 查询参数值中不会被编码的字符集
      */
-    private static final char[] QUERY_VALUE_EXCLUDED_CHARACTERS_WITH_BRACE = {'-', '.', '_', '+', '!', '{', '}', '(', ')', '[', ']', ',', '*', '/', ':', '?', '=', '~'};
+    private static final char[] QUERY_VALUE_EXCLUDED_CHARACTERS_WITH_BRACE = {'-', '.', '_', '!', '{', '}', '(', ')', '[', ']', ',', '*', '/', ':', '?', '=', '~'};
 
 
     /**

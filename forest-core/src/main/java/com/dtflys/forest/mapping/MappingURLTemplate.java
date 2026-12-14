@@ -53,8 +53,11 @@ public class MappingURLTemplate extends MappingTemplate {
             throw new IllegalArgumentException("url text cannot be empty");
         }
         if (text.length() <= MAX_CACHE_SIZE) {
-            return URL_TEMPLATE_CACHE.get(text, () ->
+            final MappingURLTemplate cached = URL_TEMPLATE_CACHE.get(text, () ->
                     create(annotationType, method, configuration, attributeName, text));
+            if (cached != null) {
+                return cached;
+            }
         }
         return create(annotationType, method, configuration, attributeName, text);
     }

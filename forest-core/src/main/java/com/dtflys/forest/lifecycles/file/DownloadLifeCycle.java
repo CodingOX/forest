@@ -23,6 +23,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 
 /**
  * 文件下载生命周期
@@ -78,18 +80,60 @@ public class DownloadLifeCycle implements MethodAnnotationLifeCycle<DownloadFile
     public void onProgress(ForestProgress progress) {
     }
 
+    /**
+     * 校验并解析安全的下载目标文件，防止通过远端 Content-Disposition 或恶意文件名触发路径穿越（CWE-22）
+     *
+     * @param dir        下载目标目录
+     * @param filename   目标文件名
+     * @param fromRemote 是否来源于远端响应头或 URL 推导
+     * @return 校验通过的目标文件对象
+     */
+    public static File resolveSafeTargetFile(final File dir, final String filename, final boolean fromRemote) {
+        if (StringUtils.isBlank(filename) || filename.indexOf('\0') >= 0) {
+            throw new ForestRuntimeException("Illegal download filename: '" + filename + "'");
+        }
+        final String trimmed = filename.trim();
+        if (".".equals(trimmed) || "..".equals(trimmed)) {
+            throw new ForestRuntimeException("Illegal download filename: '" + filename + "'");
+        }
+        // 来源于远端响应头的文件名不允许包含任何路径分隔符，防止绝对路径或子目录逃逸
+        if (fromRemote && (trimmed.contains("/") || trimmed.contains("\\"))) {
+            throw new ForestRuntimeException("Illegal remote download filename containing path separator: '" + filename + "'");
+        }
+        final Path baseDir = dir.toPath().toAbsolutePath().normalize();
+        final Path targetPath;
+        try {
+            targetPath = baseDir.resolve(trimmed).normalize();
+        } catch (InvalidPathException e) {
+            throw new ForestRuntimeException("Illegal download filename: '" + filename + "'", e);
+        }
+        // 强校验规范化后的最终路径必须严格位于下载目录内部
+        if (!targetPath.startsWith(baseDir) || targetPath.equals(baseDir)) {
+            throw new ForestRuntimeException("Download path escapes target directory: '" + filename + "'");
+        }
+        return targetPath.toFile();
+    }
+
     @Override
     public void onSuccess(Void data, ForestRequest request, ForestResponse response) {
         final String dirPath = getAttributeAsString(request, "dir");
         String filename = getAttributeAsString(request, "filename");
         final Type resultType = getAttribute(request, "__resultType", Type.class);
 
-        if (StringUtils.isBlank(filename)) {
+        final boolean fromRemote = StringUtils.isBlank(filename);
+        if (fromRemote) {
             filename = response.getFilename();
         }
         final LogConfiguration logConfiguration = request.getLogConfiguration();
         final ForestLogHandler logHandler = logConfiguration.getLogHandler();
         final File dir = new File(dirPath);
+        final File file;
+        try {
+            file = resolveSafeTargetFile(dir, filename, fromRemote);
+        } catch (ForestRuntimeException ex) {
+            response.setException(ex);
+            throw ex;
+        }
         if (!dir.exists()) {
             try {
                 dir.mkdirs();
@@ -106,8 +150,7 @@ public class DownloadLifeCycle implements MethodAnnotationLifeCycle<DownloadFile
         } catch (Exception e) {
             throw new ForestRuntimeException(e);
         }
-        final String path = dir.getAbsolutePath() + File.separator + filename;
-        final File file = new File(path);
+        final String path = file.getAbsolutePath();
         Object resultData = null;
         try {
             FileUtils.copyInputStreamToFile(in, file);

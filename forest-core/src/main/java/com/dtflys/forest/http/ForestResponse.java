@@ -256,7 +256,7 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
      */
     @Override
     public boolean isRedirection() {
-        return getStatusCode() > HttpStatus.MULTIPLE_CHOICES && getStatusCode() <= HttpStatus.TEMPORARY_REDIRECT;
+        return getStatusCode() > HttpStatus.MULTIPLE_CHOICES && getStatusCode() <= HttpStatus.PERMANENT_REDIRECT;
     }
 
     @Override
@@ -318,7 +318,8 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
                      * need replace trim
                      */
                     final String disStr = StringUtils.trimBegin(disGroup[i]);
-                    if (disStr.startsWith("filename=")) {
+                    if (disStr.length() >= "filename=".length()
+                            && disStr.regionMatches(true, 0, "filename=", 0, "filename=".length())) {
                         String filename = disStr.substring("filename=".length());
                         if (filename.length() > 1 && filename.startsWith("\"") && filename.endsWith("\"")) {
                             filename = filename.substring(1, filename.length() - 1);

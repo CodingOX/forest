@@ -32,9 +32,11 @@ public abstract class ResponseHandler<R> {
 
     public Object handleSync(ForestResponse response, int statusCode, String msg) {
         if (request.isAutoRedirection() && response.isRedirection()) {
-            // 进行重定向
+            // 进行重定向；无 Location 头时跳过重定向并按普通响应处理，避免 NPE
             final ForestRequest redirectionRequest = response.redirectionRequest();
-            return redirectionRequest.execute(request.getBackend(), lifeCycleHandler);
+            if (redirectionRequest != null) {
+                return redirectionRequest.execute(request.getBackend(), lifeCycleHandler);
+            }
         }
         final Object result = lifeCycleHandler.handleSync(request, response);
         if (result instanceof ForestResponse) {
