@@ -2,6 +2,7 @@ package com.dtflys.forest.springboot.test.customize;
 
 import com.dtflys.forest.annotation.BindingVar;
 import com.dtflys.forest.config.ForestConfiguration;
+import com.dtflys.forest.springboot.test.BaseSpringBootTest;
 import com.dtflys.forest.springboot.test.override.TestOverride;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -23,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(classes = TestCustomize.class)
 @ComponentScan(basePackages = "com.dtflys.forest.springboot.test.customize")
 @EnableAutoConfiguration
-public class TestCustomize {
+public class TestCustomize extends BaseSpringBootTest {
 
     public final static String EXPECTED = "{\"status\": \"ok\"}";
 

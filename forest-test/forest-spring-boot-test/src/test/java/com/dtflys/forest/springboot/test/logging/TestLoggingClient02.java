@@ -2,6 +2,7 @@ package com.dtflys.forest.springboot.test.logging;
 
 import com.dtflys.forest.annotation.BindingVar;
 import com.dtflys.forest.config.ForestConfiguration;
+import com.dtflys.forest.springboot.test.BaseSpringBootTest;
 import com.dtflys.forest.http.ForestResponse;
 import com.dtflys.forest.logging.DefaultLogHandler;
 import com.dtflys.forest.logging.ForestLogHandler;
@@ -27,7 +28,7 @@ import static org.mockito.ArgumentMatchers.eq;
 @SpringBootTest(classes = TestLoggingClient02.class)
 @ComponentScan(basePackages = "com.dtflys.forest.springboot.test.logging")
 @EnableAutoConfiguration
-public class TestLoggingClient02 {
+public class TestLoggingClient02 extends BaseSpringBootTest {
 
     public final static String EXPECTED = "{\"status\": \"ok\"}";
 

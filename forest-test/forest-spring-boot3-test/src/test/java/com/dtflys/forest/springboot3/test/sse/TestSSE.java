@@ -2,6 +2,7 @@ package com.dtflys.forest.springboot3.test.sse;
 
 import com.dtflys.forest.annotation.BindingVar;
 import com.dtflys.forest.http.ForestSSE;
+import com.dtflys.forest.springboot3.test.BaseSpringBootTest;
 import jakarta.annotation.Resource;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -22,7 +23,7 @@ import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
 @SpringBootTest(classes = TestSSE.class)
 @EnableAutoConfiguration
 @ComponentScan(basePackages = {"com.dtflys.forest.springboot3.test.sse"})
-public class TestSSE {
+public class TestSSE extends BaseSpringBootTest {
 
     @Rule
     public MockWebServer server = new MockWebServer();

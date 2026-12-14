@@ -2,6 +2,7 @@ package com.dtflys.forest.springboot.test.logging;
 
 import com.dtflys.forest.annotation.BindingVar;
 import com.dtflys.forest.config.ForestConfiguration;
+import com.dtflys.forest.springboot.test.BaseSpringBootTest;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import org.junit.Rule;
@@ -22,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(classes = TestLoggingClient01.class)
 @ComponentScan(basePackages = "com.dtflys.forest.springboot.test.logging")
 @EnableAutoConfiguration
-public class TestLoggingClient01 {
+public class TestLoggingClient01 extends BaseSpringBootTest {
 
     public final static String EXPECTED = "{\"status\": \"ok\"}";
 
