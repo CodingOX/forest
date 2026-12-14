@@ -391,8 +391,8 @@ mvn -B -ntp test -pl forest-core -DskipTests=false -Dtest="TestBackendContract,T
 # 运行生态模块离线测试（与 GitHub Actions CI 保持一致）
 mvn -B -ntp test -pl forest-jaxb,forest-jakarta-xml -DskipTests=false
 mvn -B -ntp test -pl forest-reactor -DskipTests=false -Dtest="MonoTest"
-mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false -Dtest='!TestAddress'
-mvn -B -ntp test -pl forest-solon-plugin -DskipTests=false -Dtest='!TestAddress'
+mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false
+mvn -B -ntp test -pl forest-solon-plugin -DskipTests=false
 ```
 
 ---

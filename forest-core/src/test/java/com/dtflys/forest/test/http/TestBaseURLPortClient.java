@@ -15,6 +15,7 @@ import org.junit.Test;
  * @Date: 2023/9/14 10:03
  * @Version 1.0
  */
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class TestBaseURLPortClient  extends ForestClientTest {
 
     public final static String EXPECTED = "{\"status\":\"ok\"}";

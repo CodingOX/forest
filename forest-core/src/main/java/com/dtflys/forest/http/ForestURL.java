@@ -291,6 +291,7 @@ public class ForestURL implements MappingListener {
      */
     public ForestURL setBaseAddress(ForestAddress baseAddress) {
         this.baseAddress = baseAddress;
+        needUrlRegenerate();
         return this;
     }
 
@@ -446,7 +447,10 @@ public class ForestURL implements MappingListener {
             return normalizePort(portInt, ssl);
         }
         final String schemeStr = ForestVariable.getStringValue(scheme, request);
-        if (StringUtils.isNotEmpty(schemeStr)) {
+        final String hostStr = ForestVariable.getStringValue(host, request);
+        // 仅当请求自身同时指定了 scheme 与 host（完整 URL 省略端口）时才按协议默认端口返回，
+        // 避免仅调用 url.setScheme(...) 时误将继承自 baseAddress / baseURL 的非默认端口重置为 80/443
+        if (StringUtils.isNotEmpty(schemeStr) && StringUtils.isNotEmpty(hostStr)) {
             return normalizePort(portInt, ssl);
         }
 

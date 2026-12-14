@@ -1,6 +1,11 @@
 package com.dtflys.forest.test.http.address;
 
+import com.dtflys.forest.annotation.Address;
+import com.dtflys.forest.annotation.BaseRequest;
+import com.dtflys.forest.annotation.Get;
+import com.dtflys.forest.callback.AddressSource;
 import com.dtflys.forest.config.ForestConfiguration;
+import com.dtflys.forest.http.ForestAddress;
 import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.test.ForestClientTest;
 import okhttp3.mockwebserver.MockResponse;
@@ -134,6 +139,102 @@ public class TestAddressClient extends ForestClientTest {
         String result = request.execute(String.class);
         assertThat(result).isEqualTo(EXPECTED);
         mockRequest(server).assertPathEquals("/base/path/");
+    }
+
+    public interface PlainPathClient {
+        @Get("/plain")
+        ForestRequest<String> call();
+    }
+
+    @BaseRequest(baseURL = "http://localhost")
+    public interface BaseUrlOverrideClient {
+        @Get("/override")
+        ForestRequest<String> call();
+    }
+
+    @Test
+    public void testGlobalBaseAddressYieldsToBaseRequestUrl() {
+        // #11：全局 baseAddress 作为默认兜底地址生效，但不得覆盖接口级 @BaseRequest(baseURL)
+        ForestConfiguration conf = ForestConfiguration.createConfiguration();
+        conf.setBackend(this.backend);
+        conf.setBaseAddressScheme("https");
+        conf.setBaseAddressHost("127.0.0.1");
+        conf.setBaseAddressPort(8443);
+
+        PlainPathClient plainClient = conf.createInstance(PlainPathClient.class);
+        ForestRequest<String> plainReq = plainClient.call();
+        assertThat(plainReq.getScheme()).isEqualTo("https");
+        assertThat(plainReq.getHost()).isEqualTo("127.0.0.1");
+        assertThat(plainReq.getPort()).isEqualTo(8443);
+
+        BaseUrlOverrideClient overrideClient = conf.createInstance(BaseUrlOverrideClient.class);
+        ForestRequest<String> overrideReq = overrideClient.call();
+        assertThat(overrideReq.getScheme()).isEqualTo("http");
+        assertThat(overrideReq.getHost()).isEqualTo("localhost");
+    }
+
+    public static class GlobalTestAddressSource implements AddressSource {
+        @Override
+        public ForestAddress getAddress(ForestRequest req) {
+            return new ForestAddress("https", "127.0.0.1", 9443);
+        }
+    }
+
+    @Test
+    public void testGlobalBaseAddressSourceYieldsToBaseRequestUrl() {
+        // #11：全局 baseAddressSource 同样作为默认兜底生效，不压过接口级 @BaseRequest(baseURL)
+        ForestConfiguration conf = ForestConfiguration.createConfiguration();
+        conf.setBackend(this.backend);
+        conf.setBaseAddressSourceClass(GlobalTestAddressSource.class);
+
+        PlainPathClient plainClient = conf.createInstance(PlainPathClient.class);
+        ForestRequest<String> plainReq = plainClient.call();
+        assertThat(plainReq.getScheme()).isEqualTo("https");
+        assertThat(plainReq.getHost()).isEqualTo("127.0.0.1");
+        assertThat(plainReq.getPort()).isEqualTo(9443);
+
+        BaseUrlOverrideClient overrideClient = conf.createInstance(BaseUrlOverrideClient.class);
+        ForestRequest<String> overrideReq = overrideClient.call();
+        assertThat(overrideReq.getScheme()).isEqualTo("http");
+        assertThat(overrideReq.getHost()).isEqualTo("localhost");
+    }
+
+    @BaseRequest(baseURL = "http://localhost")
+    @Address(host = "127.0.0.1", port = "8081")
+    public interface BaseUrlAndInterfaceAddressClient {
+        @Get("/inherit")
+        ForestRequest<String> inheritBaseUrl();
+
+        @Get("/method-override")
+        @Address(host = "127.0.0.2", port = "8082")
+        ForestRequest<String> methodAddressOverride();
+
+        @Get("http://example.com/full")
+        ForestRequest<String> fullUrlWithoutPort();
+    }
+
+    @Test
+    public void testAddressPrecedenceHierarchy() {
+        // #11：验证完整优先级：方法级 @Address > 接口级 @BaseRequest(baseURL) > 接口级 @Address > 全局 baseAddress
+        ForestConfiguration conf = ForestConfiguration.createConfiguration();
+        conf.setBackend(this.backend);
+        conf.setBaseAddressScheme("https");
+        conf.setBaseAddressHost("127.0.0.9");
+        conf.setBaseAddressPort(8443);
+
+        BaseUrlAndInterfaceAddressClient client = conf.createInstance(BaseUrlAndInterfaceAddressClient.class);
+        ForestRequest<String> baseUrlReq = client.inheritBaseUrl();
+        assertThat(baseUrlReq.getScheme()).isEqualTo("http");
+        assertThat(baseUrlReq.getHost()).isEqualTo("localhost");
+
+        ForestRequest<String> methodReq = client.methodAddressOverride();
+        assertThat(methodReq.getHost()).isEqualTo("127.0.0.2");
+        assertThat(methodReq.getPort()).isEqualTo(8082);
+
+        // 完整 URL 未显式声明端口时，应保持协议默认端口 80，不被接口 @Address 或全局 baseAddress 的端口污染
+        ForestRequest<String> fullUrlReq = client.fullUrlWithoutPort();
+        assertThat(fullUrlReq.getHost()).isEqualTo("example.com");
+        assertThat(fullUrlReq.getPort()).isEqualTo(80);
     }
 
 

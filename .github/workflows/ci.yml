@@ -54,6 +54,6 @@ jobs:
           mvn -B -ntp clean install -DskipTests
           mvn -B -ntp test -pl forest-jaxb,forest-jakarta-xml -DskipTests=false
           mvn -B -ntp test -pl forest-reactor -DskipTests=false -Dtest="MonoTest"
-          # 依赖公网的历史用例已通过 @Category(OnlineTest.class) 自动排除；TestAddress 存在上游历史 baseAddress 优先级断言偏差，暂单独排除
-          mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false -Dtest='!TestAddress'
-          mvn -B -ntp test -pl forest-solon-plugin -DskipTests=false -Dtest='!TestAddress'
+          # 依赖公网的历史用例已通过 @Category(OnlineTest.class) 自动排除
+          mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false
+          mvn -B -ntp test -pl forest-solon-plugin -DskipTests=false

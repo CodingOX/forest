@@ -499,6 +499,8 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
         final Class<? extends Interceptor> interceptorClass = forestAnnotation.interceptor;
         Map<String, Object> attrTemplates = forestAnnotation.getAttributeTemplates();
         if (attrTemplates != null) {
+            // 标记该注解来源于接口类（__base__=true）还是方法（__base__=false），供 AddressLifeCycle 等按优先级区分
+            attrTemplates.put("__base__", forestAnnotation.base);
             InterceptorAttributes attributes = new InterceptorAttributes(interceptorClass, attrTemplates);
             if (interceptorAttributesList == null) {
                 interceptorAttributesList = new LinkedList<>();
@@ -558,6 +560,7 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
 
         private final Annotation annotation;
         private final Class<? extends Interceptor> interceptor;
+        private boolean base;
 
         private ForestAnnotation(ForestMethod<?> method, Annotation annotation, Class<? extends Interceptor> interceptor) {
             this.method = method;
@@ -628,34 +631,15 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
      * 处理方法上的注解列表
      */
     private void processMethodAnnotations() {
-        List<Annotation> annotationList = new LinkedList<>();
-        fetchAnnotationsFromClasses(annotationList, new Class[]{interfaceProxyHandler.getInterfaceClass()});
-
-        for (Annotation ann : method.getAnnotations()) {
-            annotationList.add(ann);
-        }
+        List<Annotation> baseAnnotationList = new LinkedList<>();
+        fetchAnnotationsFromClasses(baseAnnotationList, new Class[]{interfaceProxyHandler.getInterfaceClass()});
 
         List<ForestAnnotation> requestAnns = new LinkedList<>();
         List<ForestAnnotation> methodAnns = new LinkedList<>();
 
-        // 对注解分类
-        for (Annotation ann : annotationList) {
-            if (ann instanceof BaseRequest) {
-                continue;
-            }
-            final Map<Annotation, ForestAnnotation> forestAnnotationMap = getForestAnnotationMap(ann);
-            if (forestAnnotationMap != null && !forestAnnotationMap.isEmpty()) {
-                for (final Map.Entry<Annotation, ForestAnnotation> entry : forestAnnotationMap.entrySet()) {
-                    final ForestAnnotation forestAnnotation = entry.getValue();
-                    final Class<? extends Interceptor> lifeCycleClass = forestAnnotation.interceptor;
-                    if (RequestLifeCycle.class.isAssignableFrom(lifeCycleClass)) {
-                        requestAnns.add(forestAnnotation);
-                    } else {
-                        methodAnns.add(forestAnnotation);
-                    }
-                }
-            }
-        }
+        // 先收集接口类级注解（标记 base=true），再收集方法级注解（标记 base=false，同名属性自动覆盖接口级）
+        collectForestAnnotations(baseAnnotationList, true, requestAnns, methodAnns);
+        collectForestAnnotations(Arrays.asList(method.getAnnotations()), false, requestAnns, methodAnns);
 
         // 先添加请求类注解
         addMetaRequestAnnotations(requestAnns);
@@ -669,6 +653,31 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
         }
 
         returnClass = method.getReturnType();
+    }
+
+    private void collectForestAnnotations(
+            List<Annotation> annotations,
+            boolean isBase,
+            List<ForestAnnotation> requestAnns,
+            List<ForestAnnotation> methodAnns) {
+        for (Annotation ann : annotations) {
+            if (ann instanceof BaseRequest) {
+                continue;
+            }
+            final Map<Annotation, ForestAnnotation> forestAnnotationMap = getForestAnnotationMap(ann);
+            if (forestAnnotationMap != null && !forestAnnotationMap.isEmpty()) {
+                for (final Map.Entry<Annotation, ForestAnnotation> entry : forestAnnotationMap.entrySet()) {
+                    final ForestAnnotation forestAnnotation = entry.getValue();
+                    forestAnnotation.base = isBase;
+                    final Class<? extends Interceptor> lifeCycleClass = forestAnnotation.interceptor;
+                    if (RequestLifeCycle.class.isAssignableFrom(lifeCycleClass)) {
+                        requestAnns.add(forestAnnotation);
+                    } else {
+                        methodAnns.add(forestAnnotation);
+                    }
+                }
+            }
+        }
     }
 
     private void processMetaRequest(MetaRequest metaRequest) {
@@ -1039,7 +1048,9 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
 //            }
         }
         if (address != null) {
-            renderedURL.setAddress(address, false);
+            // 全局 forest.base-address-* 属于默认兜底基础地址，应写入 baseAddress 而非高优先级 address，
+            // 避免覆盖接口显式声明的 @BaseRequest(baseURL = ...)
+            renderedURL.setBaseAddress(address);
         }
 /*
         addressURL = new ForestURLBuilder()
@@ -1070,7 +1081,8 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
 
         if (addressSource != null) {
             address = addressSource.getAddress(request);
-            request.address(address);
+            // 全局 baseAddressSource 同样作为默认基础地址生效，不压过接口显式声明的 @BaseRequest(baseURL)
+            request.baseAddress(address);
         }
 
         if (StringUtils.isNotEmpty(responseEncoding)) {
