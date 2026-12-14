@@ -202,6 +202,9 @@ public class HttpclientForestResponse extends ForestResponse {
         }
         if (bytes != null) {
             openedStream = new ByteArrayInputStream(getByteArray());
+        } else if (entity == null) {
+            // 204 / 304 / HEAD 等无响应体场景与 OkHttp3 保持一致，返回空流避免 NPE
+            openedStream = new ByteArrayInputStream(new byte[0]);
         } else {
             openedStream = entity.getContent();
         }

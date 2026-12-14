@@ -1053,6 +1053,46 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
     }
 
     /**
+     * SSE 错误响应未注册 onError 时允许安全预读缓存的最大字节数（1 MiB），
+     * 既保证抛出的 ForestNetworkException.getResponse().readAsString() 可读，又避免超大响应体占满内存
+     */
+    private static final long MAX_ERROR_BODY_BUFFER_BYTES = 1024 * 1024L;
+
+    /**
+     * 在释放 SSE 错误响应底层连接前缓冲常规大小的错误体字节，确保归还连接池的同时保留异常响应可读性
+     */
+    private void bufferErrorBodySafely(final ForestResponse<?> response) {
+        try {
+            if (response.isReceivedResponseData()
+                    && !response.isClosed()
+                    && response.getContentLength() <= MAX_ERROR_BODY_BUFFER_BYTES) {
+                response.getByteArray();
+            }
+        } catch (Throwable ignored) {
+            // 忽略错误体预读异常，由 finally 兜底释放连接
+        } finally {
+            response.close();
+        }
+    }
+
+    /**
+     * 判断最终返回至 SSE 监听入口的响应是否属于非预期非 2xx（如 304 或关闭自动重定向后的 302）。
+     * 该检查放在重定向执行完毕之后，避免干扰正常 3xx 跳转与重试链路，并保留请求级/全局自定义 successWhen 的判定权。
+     */
+    private boolean isUnexpectedFinalNon2xx(final ForestResponse<InputStream> response) {
+        if (response.status_2xx()) {
+            return false;
+        }
+        if (request.getSuccessWhen() != null) {
+            return false;
+        }
+        if (request.getConfiguration() != null && request.getConfiguration().getSuccessWhen() != null) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
      * 开始对 SSE 数据流进行监听
      * 
      * @return SSE 控制器自身对象
@@ -1083,10 +1123,13 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
         if (response.isError()) {
             state = SSEState.CLOSED;
             // request.execute(...) 内部已由 MethodLifeCycleHandler#handleError 触发过拦截器与 request.onError，
-            // 若调用方已注册 onError 回调则直接结束监听，避免重复回调或误入 doOnOpen 与流解析
+            // 若调用方已注册 onError 回调则关闭响应释放底层连接后结束监听，避免连接泄漏及重复回调/误入 onOpen
             if (request.getOnError() != null) {
+                response.close();
                 return (R) this;
             }
+            // 未注册 onError 时先缓冲常规错误体再关闭底层连接，避免流占用连接池同时保持异常响应可读
+            bufferErrorBodySafely(response);
             final Throwable th = response.getException();
             if (th != null) {
                 throw th instanceof ForestRuntimeException
@@ -1097,6 +1140,24 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
             final ForestNetworkException networkException =
                     new ForestNetworkException("", response.getStatusCode(), response);
             response.setException(networkException);
+            throw networkException;
+        }
+        if (isUnexpectedFinalNon2xx(response)) {
+            state = SSEState.CLOSED;
+            final ForestNetworkException networkException =
+                    new ForestNetworkException("", response.getStatusCode(), response);
+            response.setException(networkException);
+            try {
+                if (request.getOnError() != null) {
+                    request.getInterceptorChain().onError(networkException, request, response);
+                    request.getOnError().onError(networkException, request, response);
+                    return (R) this;
+                }
+                bufferErrorBodySafely(response);
+                request.getInterceptorChain().onError(networkException, request, response);
+            } finally {
+                response.close();
+            }
             throw networkException;
         }
         state = SSEState.LISTENING;
@@ -1113,6 +1174,7 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
                 decodeLines(mode, response, in, charset, sink);
             });
         } catch (Exception e) {
+            response.close();
             throw new ForestRuntimeException(e);
         }
         return (R) this;

@@ -215,6 +215,8 @@ public class OkHttp3ForestResponse extends ForestResponse {
         }
         if (bytes != null) {
             openedStream = new ByteArrayInputStream(getByteArray());
+        } else if (body == null) {
+            openedStream = new ByteArrayInputStream(new byte[0]);
         } else {
             openedStream = body.byteStream();
         }

@@ -1,9 +1,13 @@
 package com.dtflys.forest.test.http.sse;
 
+import com.dtflys.forest.callback.SuccessWhen;
 import com.dtflys.forest.config.ForestConfiguration;
 import com.dtflys.forest.exceptions.ForestNetworkException;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
+import com.dtflys.forest.http.ForestRequest;
+import com.dtflys.forest.http.ForestResponse;
 import com.dtflys.forest.http.ForestSSE;
+import com.dtflys.forest.interceptor.Interceptor;
 import com.dtflys.forest.sse.SSELinesMode;
 import com.dtflys.forest.test.ForestClientTest;
 import okhttp3.mockwebserver.MockResponse;
@@ -241,5 +245,199 @@ public class TestSSEProtocolEdgeCases extends ForestClientTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    public static class Accept304SuccessWhen implements SuccessWhen {
+        @Override
+        public boolean successWhen(ForestRequest req, ForestResponse res) {
+            return res.noException() && (res.status_2xx() || res.statusIs(304));
+        }
+    }
+
+    @Test
+    public void testErrorResponsesReleaseSingleConnectionPool() {
+        // 限制为单连接池，验证双后端在 SSE 非 2xx 错误分支（无论回调是否读取错误体、或未注册回调抛错）均及时归还连接
+        ForestConfiguration singleConnConf = ForestConfiguration.createConfiguration();
+        singleConnConf.setBackend(this.backend);
+        singleConnConf.setMaxConnections(1);
+        singleConnConf.setMaxRouteConnections(1);
+        singleConnConf.setTimeout(3000);
+        singleConnConf.setMaxRetryCount(0);
+
+        String errBody = "{\"error\":\"rate_limit_exceeded\"}";
+
+        // 1) 连续 3 次带响应体 429，onError 仅读取状态码不消费流体，仍必须自动关闭释放连接
+        for (int i = 0; i < 3; i++) {
+            server.enqueue(new MockResponse()
+                    .setResponseCode(429)
+                    .setHeader("Content-Type", "application/json; charset=UTF-8")
+                    .setBody(errBody));
+
+            AtomicInteger onErrorCalls = new AtomicInteger(0);
+            AtomicBoolean opened = new AtomicBoolean(false);
+            AtomicBoolean closed = new AtomicBoolean(false);
+            AtomicReference<ForestResponse<?>> capturedRes = new AtomicReference<>();
+
+            singleConnConf.get("http://localhost:{}/sse/err-status-only-" + i, server.getPort())
+                    .onError((ex, req, res) -> {
+                        onErrorCalls.incrementAndGet();
+                        assertThat(res.getStatusCode()).isEqualTo(429);
+                        capturedRes.set(res);
+                    })
+                    .sse()
+                    .setOnOpen(event -> opened.set(true))
+                    .setOnClose(event -> closed.set(true))
+                    .listen(SSELinesMode.SINGLE_LINE);
+
+            assertThat(onErrorCalls.get()).isEqualTo(1);
+            assertThat(opened.get()).isFalse();
+            assertThat(closed.get()).isFalse();
+            assertThat(capturedRes.get()).isNotNull();
+            assertThat(capturedRes.get().isClosed()).isTrue();
+        }
+
+        // 2) onError 主动 readAsString() 读取错误体后同样正常释放连接
+        server.enqueue(new MockResponse()
+                .setResponseCode(429)
+                .setHeader("Content-Type", "application/json; charset=UTF-8")
+                .setBody(errBody));
+        AtomicReference<String> readBody = new AtomicReference<>();
+        AtomicReference<ForestResponse<?>> readBodyRes = new AtomicReference<>();
+        singleConnConf.get("http://localhost:{}/sse/err-read-body", server.getPort())
+                .onError((ex, req, res) -> {
+                    readBody.set(res.readAsString());
+                    readBodyRes.set(res);
+                })
+                .sse()
+                .listen(SSELinesMode.SINGLE_LINE);
+        assertThat(readBody.get()).isEqualTo(errBody);
+        assertThat(readBodyRes.get().isClosed()).isTrue();
+
+        // 3) 未注册 onError 抛出 ForestNetworkException 时，既已关闭底层连接又保留异常响应体可读
+        for (int i = 0; i < 2; i++) {
+            String unauthBody = "{\"error\":\"unauthorized-" + i + "\"}";
+            server.enqueue(new MockResponse()
+                    .setResponseCode(401)
+                    .setHeader("Content-Type", "application/json; charset=UTF-8")
+                    .setBody(unauthBody));
+
+            assertThatThrownBy(() -> singleConnConf.get("http://localhost:{}/sse/err-throw", server.getPort())
+                    .sse()
+                    .listen(SSELinesMode.SINGLE_LINE))
+                    .isInstanceOf(ForestNetworkException.class)
+                    .satisfies(ex -> {
+                        ForestNetworkException netEx = (ForestNetworkException) ex;
+                        assertThat(netEx.getStatusCode()).isEqualTo(401);
+                        assertThat(netEx.getResponse().isClosed()).isTrue();
+                        assertThat(netEx.getResponse().readAsString()).isEqualTo(unauthBody);
+                    });
+        }
+
+        // 4) 单连接池后续常规请求必须立即成功，证实无连接泄漏或耗尽
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("pool-still-healthy"));
+        String followUp = singleConnConf.get("http://localhost:{}/after-sse-errors", server.getPort())
+                .executeAsString();
+        assertThat(followUp).isEqualTo("pool-still-healthy");
+    }
+
+    @Test
+    public void testFinalNon2xxAndRedirectAndCustomSuccessWhen() {
+        // 1) 最终 304 且未注册 onError / successWhen：抛 ForestNetworkException(304)，不进入 onOpen/onClose
+        server.enqueue(new MockResponse().setResponseCode(304));
+        AtomicBoolean opened304 = new AtomicBoolean(false);
+        AtomicBoolean closed304 = new AtomicBoolean(false);
+        assertThatThrownBy(() -> configuration.get("http://localhost:{}/sse/not-modified", server.getPort())
+                .sse()
+                .setOnOpen(event -> opened304.set(true))
+                .setOnClose(event -> closed304.set(true))
+                .listen(SSELinesMode.SINGLE_LINE))
+                .isInstanceOf(ForestNetworkException.class)
+                .satisfies(ex -> {
+                    ForestNetworkException netEx = (ForestNetworkException) ex;
+                    assertThat(netEx.getStatusCode()).isEqualTo(304);
+                    assertThat(netEx.getResponse().isClosed()).isTrue();
+                });
+        assertThat(opened304.get()).isFalse();
+        assertThat(closed304.get()).isFalse();
+
+        // 2) 关闭自动重定向后收到 302 且注册 onError 与拦截器：各自精确回调 1 次，释放连接且不进入 onOpen
+        server.enqueue(new MockResponse()
+                .setResponseCode(302)
+                .setHeader("Location", "http://localhost:" + server.getPort() + "/sse/elsewhere")
+                .setBody("redirect-body"));
+        AtomicInteger onErrorCalls = new AtomicInteger(0);
+        AtomicInteger interceptorErrorCalls = new AtomicInteger(0);
+        AtomicBoolean opened302 = new AtomicBoolean(false);
+        AtomicBoolean closed302 = new AtomicBoolean(false);
+        AtomicReference<ForestResponse<?>> captured302Res = new AtomicReference<>();
+        configuration.get("http://localhost:{}/sse/unfollowed-302", server.getPort())
+                .setAutoRedirection(false)
+                .addInterceptor(new Interceptor<Object>() {
+                    @Override
+                    public void onError(ForestRuntimeException ex, ForestRequest req, ForestResponse res) {
+                        interceptorErrorCalls.incrementAndGet();
+                    }
+                })
+                .onError((ex, req, res) -> {
+                    onErrorCalls.incrementAndGet();
+                    assertThat(res.getStatusCode()).isEqualTo(302);
+                    captured302Res.set(res);
+                })
+                .sse()
+                .setOnOpen(event -> opened302.set(true))
+                .setOnClose(event -> closed302.set(true))
+                .listen(SSELinesMode.SINGLE_LINE);
+        assertThat(onErrorCalls.get()).isEqualTo(1);
+        assertThat(interceptorErrorCalls.get()).isEqualTo(1);
+        assertThat(opened302.get()).isFalse();
+        assertThat(closed302.get()).isFalse();
+        assertThat(captured302Res.get().isClosed()).isTrue();
+
+        // 3) 正常 302 自动重定向至 200 SSE（即使配置了 maxRetryCount=2 也不得误把 302 当错误重试）
+        int requestsBeforeRedirect = server.getRequestCount();
+        server.enqueue(new MockResponse()
+                .setResponseCode(302)
+                .setHeader("Location", "http://localhost:" + server.getPort() + "/sse/redirected-target"));
+        server.enqueue(new MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream; charset=UTF-8")
+                .setBody("data:redirected-ok\n\n"));
+        List<String> redirectedEvents = new ArrayList<>();
+        AtomicBoolean redirectedOpened = new AtomicBoolean(false);
+        AtomicBoolean redirectedClosed = new AtomicBoolean(false);
+        configuration.get("http://localhost:{}/sse/redirect-start", server.getPort())
+                .setAutoRedirection(true)
+                .maxRetryCount(2)
+                .sse()
+                .setOnOpen(event -> redirectedOpened.set(true))
+                .setOnClose(event -> redirectedClosed.set(true))
+                .addOnData((event, name, value) -> redirectedEvents.add(value))
+                .listen(SSELinesMode.SINGLE_LINE);
+        assertThat(redirectedOpened.get()).isTrue();
+        assertThat(redirectedClosed.get()).isTrue();
+        assertThat(redirectedEvents).containsExactly("redirected-ok");
+        assertThat(server.getRequestCount() - requestsBeforeRedirect).isEqualTo(2);
+
+        // 4) 请求级自定义 successWhen 放行 304 时，尊重自定义规则进入 onOpen
+        server.enqueue(new MockResponse().setResponseCode(304));
+        AtomicBoolean customReqOpened = new AtomicBoolean(false);
+        configuration.get("http://localhost:{}/sse/custom-req-304", server.getPort())
+                .successWhen((req, res) -> res.noException() && res.statusIs(304))
+                .sse()
+                .setOnOpen(event -> customReqOpened.set(true))
+                .listen(SSELinesMode.SINGLE_LINE);
+        assertThat(customReqOpened.get()).isTrue();
+
+        // 5) 全局自定义 successWhen 放行 304 时，同样尊重自定义规则进入 onOpen
+        ForestConfiguration globalSuccessConf = ForestConfiguration.createConfiguration();
+        globalSuccessConf.setBackend(this.backend);
+        globalSuccessConf.setSuccessWhenClass(Accept304SuccessWhen.class);
+        server.enqueue(new MockResponse().setResponseCode(304));
+        AtomicBoolean customGlobalOpened = new AtomicBoolean(false);
+        globalSuccessConf.get("http://localhost:{}/sse/custom-global-304", server.getPort())
+                .sse()
+                .setOnOpen(event -> customGlobalOpened.set(true))
+                .listen(SSELinesMode.SINGLE_LINE);
+        assertThat(customGlobalOpened.get()).isTrue();
     }
 }
