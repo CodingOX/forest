@@ -126,7 +126,7 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadFile() throws IOException {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
         AtomicReference<ForestProgress> atomicProgress = new AtomicReference<>(null);
         String dir = Thread.currentThread().getContextClassLoader().getResource("").getPath() + "TestDownload";
         ForestResponse<File> response = downloadClient.downloadFile(dir, progress -> {
@@ -165,7 +165,7 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadFileToBytes() throws IOException {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
         AtomicReference<ForestProgress> atomicProgress = new AtomicReference<>(null);
         byte[] bytes = downloadClient.downloadFileToBytes(progress -> {
             System.out.println("------------------------------------------");
@@ -195,7 +195,7 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadImageFile() throws IOException {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
         String dir = Thread.currentThread().getContextClassLoader().getResource("").getPath() + "TestDownload";
         File file = downloadClient.downloadImageFile(dir);
         assertThat(file)
@@ -215,9 +215,9 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadAsInputStream() throws IOException {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
-        server.enqueue(new MockResponse().setBody(buffer));
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
 
         buffer = getImageBuffer();
         InputStream in = downloadClient.downloadAsInputStream();
@@ -255,9 +255,9 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadAsResponse() throws Exception {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
-        server.enqueue(new MockResponse().setBody(buffer));
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
 
         buffer = getImageBuffer();
         ForestResponse response = downloadClient.downloadAsInputResponse();
@@ -299,7 +299,7 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadWithQuickApi() throws IOException {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
         InputStream in = Forest.get("http://localhost:" + server.getPort() + "/download/test-img.jpg")
                 .execute(InputStream.class);
 
@@ -316,7 +316,7 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadWithQuickAcceptStream() throws IOException {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
 
         ByteArrayOutputStream bytesOut = new ByteArrayOutputStream();
         buffer.readAll(Okio.sink(bytesOut));
@@ -353,7 +353,7 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadWithInputStreamResponse() throws IOException {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
 
         ByteArrayOutputStream bytesOut = new ByteArrayOutputStream();
         buffer.readAll(Okio.sink(bytesOut));
@@ -384,7 +384,7 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadWithExecuteAsStream() throws IOException {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
 
         ByteArrayOutputStream bytesOut = new ByteArrayOutputStream();
         buffer.readAll(Okio.sink(bytesOut));
@@ -414,7 +414,7 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadWithExecuteAsStream2() throws IOException {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
 
         ByteArrayOutputStream bytesOut = new ByteArrayOutputStream();
         buffer.readAll(Okio.sink(bytesOut));
@@ -444,7 +444,7 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadWithQuickAcceptStreamFunction() throws IOException {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
 
         ByteArrayOutputStream bytesOut = new ByteArrayOutputStream();
         buffer.readAll(Okio.sink(bytesOut));
@@ -473,7 +473,7 @@ public class TestDownloadClient extends ForestClientTest {
     @Test
     public void testDownloadFileReturnNothing() {
         Buffer buffer = getImageBuffer();
-        server.enqueue(new MockResponse().setBody(buffer));
+        server.enqueue(new MockResponse().setBody(buffer.clone()));
         String dir = Thread.currentThread().getContextClassLoader().getResource("").getPath() + "TestDownload";
         downloadClient.downloadFileReturnNothing(dir, progress ->
                 System.out.println(progress.getRate() * 100.0));
