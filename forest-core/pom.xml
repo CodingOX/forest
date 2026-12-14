@@ -78,9 +78,10 @@
             <version>${common-io.version}</version>
         </dependency>
 
+        <!-- ForestCache 已于 v1.8.1 改为 JDK 原生实现，移除 hutool-cache；保留 hutool-core 以维持 v1.x ForestRequest.executeAsStream(Consumer3) 等公开 API 兼容 -->
         <dependency>
             <groupId>cn.hutool</groupId>
-            <artifactId>hutool-cache</artifactId>
+            <artifactId>hutool-core</artifactId>
             <version>${hutool.version}</version>
         </dependency>
 
