@@ -136,11 +136,13 @@ public abstract class AbstractBodyBuilder<T> implements BodyBuilder<T> {
                                  boolean mergeCharset);
 
     /**
-     * 构造符合 RFC 7578 / RFC 5987 规范的 multipart Content-Disposition 头值。
+     * 构造 multipart Content-Disposition 头值（带非 ASCII 文件名双写兼容扩展）。
      * <p>
      * 纯 ASCII 文件名保持标准 {@code filename="..."} 格式；
-     * 当文件名包含中文等非 ASCII 字符时，同时附加 {@code filename*=UTF-8''...}，
-     * 兼顾传统按 RFC 6532 UTF-8 解析的服务端与按 ISO-8859-1 / RFC 5987 解析的服务端（如 multer/busboy）。
+     * 当文件名包含中文等非 ASCII 字符时，除保留 UTF-8 {@code filename="..."} 外，
+     * 同步附加 RFC 5987 扩展参数 {@code filename*=UTF-8''...}（注：RFC 7578 §4.2 不允许在
+     * {@code multipart/form-data} 中使用 {@code filename*}，此处作为工程兼容扩展，
+     * 用于同时适配按 UTF-8 解析的服务端与按 ISO-8859-1 / RFC 5987 解析的服务端，如 multer/busboy）。
      *
      * @param name     表单字段名
      * @param filename 上传文件名，可为 {@code null}

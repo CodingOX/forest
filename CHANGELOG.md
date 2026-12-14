@@ -25,17 +25,22 @@
   - `TestConcurrencySafety`（4 用例）：覆盖 `ForestCache` 多线程并发有界 LRU 淘汰与 `expireAfterAccess` 过期重建、`ForestConfiguration` 并发建代理与变量隔离、12 线程 120 次并发请求零串态。
 
 ### Fixed
-- **修复 `ForestSSE.listen()` 在服务端返回非 2xx（如 401/429/500）时吞错且仍触发 `onOpen` 的缺陷（#10）**
-  - 当 `response.isError()` 为 `true` 时，直接将 SSE 状态置为 `CLOSED` 并终止后续 `doOnOpen` 与流解析：已注册 `onError` 时不再重复触发回调；未注册 `onError` 时显式构造并抛出 `ForestNetworkException`（含状态码与响应对象），彻底消除静默吞错。
-  - 在 `TestSSEProtocolEdgeCases` 补充双后端 429（`onError` 精确回调 1 次且零 `onOpen`/`onClose`/数据回调）与 401（抛出 `ForestNetworkException`）回归测试。
+- **修复 `ForestSSE.listen()` 在服务端返回非 2xx（如 401/429/500、最终 304 / 未跟随 302）时吞错、误入 `onOpen` 与错误流未释放的缺陷（#10）**
+  - 当 `response.isError()` 为 `true` 时，将 SSE 状态置为 `CLOSED` 并终止后续 `doOnOpen` 与流解析：已注册 `onError` 时在结束前关闭响应释放底层连接（不重复触发 `onError`）；未注册 `onError` 时先安全缓冲常规错误体字节并关闭底层连接，再显式抛出 `ForestNetworkException`（既释放连接池又保留 `ex.getResponse().readAsString()` 可读）。
+  - 在重定向完成后、未配置请求级/全局 `successWhen` 的默认路径下，对最终非 2xx（如 `304` 或关闭自动重定向后的 `302`）同步阻断 `doOnOpen`、按约定触发单次 `onError` 或抛出 `ForestNetworkException` 并释放连接；正常 `302 -> 200` 重定向（含重试配置）与自定义 `successWhen` 保持完全兼容。
+  - 在 `TestSSEProtocolEdgeCases` 补充双后端单连接池错误释放、429/401/304/302、重定向与自定义 `successWhen` 回归测试。
 - **修复全局 `forest.base-address-*` 与接口级 `@Address` 覆盖 `@BaseRequest(baseURL)` 优先级的缺陷（#11）**
   - `ForestMethod#makeRequest` 将全局 `configuration.getBaseAddress()` 与 `configuration.getBaseAddressSource()` 写入低优先级 `baseAddress`（而非高优先级 `address`）。
   - `ForestMethod#processMethodAnnotations` 为接口类级与方法级注解分别写入 `__base__` 标记，使 `AddressLifeCycle#isBaseInterceptor` 真实生效，确立 `方法级 @Address > 接口级 @BaseRequest(baseURL) > 接口级 @Address > 全局 baseAddress` 的完整优先级。
-  - `ForestURL#getPort` 仅在请求同时显式声明 `scheme` 与 `host` 时才按协议默认端口短路，修复仅调用 `url.setScheme(...)` 时误将继承自 `baseAddress` 的端口重置为 80/443 的问题，并在 `setBaseAddress` 中触发 URL 重建。
+  - `ForestURL#getPort` 仅在请求同时显式声明 `scheme` 与 `host` 时才按协议默认端口短路，修复仅调用 `url.setScheme(...)` 时误将继承自 `baseAddress` 的端口重置为 80/443 的问题，并在 `setBaseAddress` 中触发 URL 重建；同步修复 `ForestURL#normalizeBasePath()` 与 `ForestURL/ForestDynamicURL#getUserInfo()` 对 `baseAddress` 的回退读取及完整 URL / `@BaseRequest(baseURL)` 覆盖 `baseAddress` 时的路径与用户信息隔离。
   - 恢复 `forest-spring-boot-test`、`forest-spring-boot3-test` 与 `forest-solon-plugin` 中 `TestAddress` / `TestAddressSource` 全部通过，并移除 CI 中对 `TestAddress` 的临时排除。
-- **修复 `TestDownloadClient` 中 `MockResponse.setBody(buffer)` 与 `buffer.readAll()` 共用可变 `Buffer` 引发的偶发 `Read timed out` 竞态，并恢复 `forest-spring-boot-test` 的 `BaseSpringBootTest` 跨类包名清理（#6）**
-- **修复文件上传中文文件名乱码，并支持 RFC 5987 `filename*=UTF-8''`（#3，上游 #266 / #252）**
-  - 在 `AbstractBodyBuilder` 新增统一的 `buildMultipartContentDisposition()` 与 RFC 5987 编码实现：纯 ASCII 文件名保持原 `filename="..."` 格式完全向后兼容；包含中文等非 ASCII 字符时同时输出 `filename="..."` 与 `filename*=UTF-8''...`，同时兼容传统 UTF-8 服务端与按 ISO-8859-1 / RFC 5987 解析的服务端（如 multer / busboy）。
+- **修复 `ForestResponse.redirectionRequest()` 在 3xx 响应缺少 `Location` 头时提前关闭流的问题**
+  - 先校验存在有效 `Location` 再进入重定向移交与 `close()`，避免无 `Location` 的 307/308 退回普通流式响应时无法读取，并在双后端补充字符串与流式回归测试。
+- **收紧 `ForestFastjson2Converter`（及 `ForestJacksonConverter`）提取 `Lazy` 属性的反射范围**
+  - 仅扫描非静态 `public` 无参 getter，先校验属性存在于序列化结果且未被 `ConvertOptions` 排除再调用，并兼容 `@JSONField(name / serialize)` 别名与忽略配置。
+- **修复 `TestDownloadClient` 可变 `Buffer` 竞态、`ErrorTest` 全局 10ms 超时污染与异步测试无界 `latch.await()` 挂死，并完善 Spring Boot 2/3 跨测试类 `ForestScannerRegister` 扫描包隔离（#6）**
+- **修复文件上传中文文件名乱码，并支持 RFC 5987 `filename*=UTF-8''` 双写兼容扩展（#3，上游 #266 / #252）**
+  - 在 `AbstractBodyBuilder` 新增统一的 `buildMultipartContentDisposition()` 与 RFC 5987 编码实现：纯 ASCII 文件名保持原 `filename="..."` 格式完全向后兼容；包含中文等非 ASCII 字符时同时输出 UTF-8 `filename="..."` 与 RFC 5987 `filename*=UTF-8''...`（作为面向传统 UTF-8 服务端与 ISO-8859-1 / RFC 5987 解析器如 multer / busboy 的工程兼容扩展，而非宣称 RFC 7578 要求）。
   - 在 `OkHttp3BodyBuilder`（通过 `Headers.Builder#addUnsafeNonAscii`）与 `HttpclientBodyBuilder`（通过 `FormBodyPartBuilder`）双后端统一接入该逻辑。
   - 修复 `HttpclientBodyBuilder` 在仅上传单文件（无其他普通表单字段）时未设置 `HttpMultipartMode.RFC6532` 与字符集、回退 `STRICT/US-ASCII` 导致中文文件名变 `????` 乱码的问题。
   - 修复 `ForestRequest.addFile(String, File, String, String)` 与 `HttpclientMultipartCommonBody` 构造函数忽略自定义 `filename` 参数的问题。
