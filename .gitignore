@@ -52,6 +52,8 @@ Thumbs.db
 # Build output directies
 /target
 */target
+**/target/
+**/.flattened-pom.xml
 /build
 */build
 

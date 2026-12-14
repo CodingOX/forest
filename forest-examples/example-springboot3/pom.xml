@@ -8,7 +8,7 @@
         <version>3.1.4</version>
         <relativePath/> <!-- lookup parent from repository -->
     </parent>
-    <groupId>com.dtflys.forest</groupId>
+    <groupId>io.github.codingox</groupId>
     <artifactId>example-springboot3</artifactId>
 
     <name>forest-springboot3-example</name>
@@ -22,13 +22,13 @@
     <dependencies>
 
         <dependency>
-            <groupId>com.dtflys.forest</groupId>
+            <groupId>io.github.codingox</groupId>
             <artifactId>forest-spring-boot3-starter</artifactId>
             <version>${forest.version}</version>
         </dependency>
 
         <dependency>
-            <groupId>com.dtflys.forest</groupId>
+            <groupId>io.github.codingox</groupId>
             <artifactId>forest-jakarta-xml</artifactId>
             <version>${forest.version}</version>
         </dependency>

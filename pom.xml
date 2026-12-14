@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
 	<modelVersion>4.0.0</modelVersion>
-	<groupId>com.dtflys.forest</groupId>
+	<groupId>io.github.codingox</groupId>
 	<artifactId>forest</artifactId>
 	<version>${revision}</version>
 	<packaging>pom</packaging>
 	<name>forest</name>
 	<description>A easy HTTP client framework for Java</description>
-	<url>https://github.com/dromara/forest</url>
+	<url>https://github.com/CodingOX/forest</url>
 
 	<licenses>
 		<license>
@@ -19,6 +19,11 @@
 
 	<developers>
 		<developer>
+			<id>CodingOX</id>
+			<name>CodingOX</name>
+			<url>https://github.com/CodingOX</url>
+		</developer>
+		<developer>
 			<id>gongjun</id>
 			<name>gongjun</name>
 			<email>dt_flys@hotmail.com</email>
@@ -27,14 +32,16 @@
 	</developers>
 
 	<scm>
-		<url>https://github.com/dromara/forest</url>
-		<connection>scm:git:https://github.com/dromara/forest.git</connection>
-		<developerConnection>https://forest.dtflyx.com</developerConnection>
+		<url>https://github.com/CodingOX/forest</url>
+		<connection>scm:git:https://github.com/CodingOX/forest.git</connection>
+		<developerConnection>scm:git:ssh://git@github.com/CodingOX/forest.git</developerConnection>
 		<tag>${revision}</tag>
 	</scm>
 
 	<properties>
-		<revision>1.8.0</revision>
+		<revision>1.8.1</revision>
+		<maven.deploy.skip>false</maven.deploy.skip>
+		<skipTests>true</skipTests>
 		<maven.compiler.source>8</maven.compiler.source>
 		<maven.compiler.target>8</maven.compiler.target>
 
@@ -76,12 +83,12 @@
 
 		<maven-compiler-plugin.version>3.8.1</maven-compiler-plugin.version>
 		<maven-source-plugin.version>3.2.0</maven-source-plugin.version>
-		<maven-javadoc-plugin.version>3.5.0</maven-javadoc-plugin.version>
+		<maven-javadoc-plugin.version>3.11.2</maven-javadoc-plugin.version>
 		<cobertura-maven-plugin.version>2.7</cobertura-maven-plugin.version>
 		<nexus-staging-maven-plugin.version>1.7.0</nexus-staging-maven-plugin.version>
 		<spring-boot-maven-plugin.version>2.0.1.RELEASE</spring-boot-maven-plugin.version>
 		<maven-deploy-plugin.version>2.8.2</maven-deploy-plugin.version>
-		<maven-gpg-plugin.version>3.0.1</maven-gpg-plugin.version>
+		<maven-gpg-plugin.version>3.2.7</maven-gpg-plugin.version>
 		<protobuf.version>3.25.5</protobuf.version>
 		<assertj.version>3.13.2</assertj.version>
 	</properties>
@@ -387,7 +394,7 @@
 				<artifactId>maven-surefire-plugin</artifactId>
 				<version>2.18.1</version>
 				<configuration>
-					<skipTests>true</skipTests>
+					<skipTests>${skipTests}</skipTests>
 				</configuration>
 			</plugin>
 			<plugin>
@@ -425,18 +432,6 @@
 		</plugins>
 	</build>
 
-	<distributionManagement>
-		<snapshotRepository>
-			<id>oss-snapshot</id>
-			<url>https://oss.sonatype.org/content/repositories/snapshots</url>
-		</snapshotRepository>
-		<repository>
-			<id>oss-release</id>
-			<url>https://oss.sonatype.org/service/local/staging/deploy/maven2</url>
-		</repository>
-	</distributionManagement>
-
-
 	<profiles>
 		<profile>
 			<id>disable-javadoc-doclint</id>
@@ -444,7 +439,7 @@
 				<jdk>[1.8,)</jdk>
 			</activation>
 			<properties>
-				<additionalparam>-Xdoclint:none</additionalparam>
+				<doclint>none</doclint>
 			</properties>
 		</profile>
 		<profile>
@@ -462,6 +457,12 @@
 								<goals>
 									<goal>sign</goal>
 								</goals>
+								<configuration>
+									<gpgArguments>
+										<arg>--pinentry-mode</arg>
+										<arg>loopback</arg>
+									</gpgArguments>
+								</configuration>
 							</execution>
 						</executions>
 					</plugin>
@@ -481,9 +482,7 @@
 									<encoding>UTF-8</encoding>
 									<charset>UTF-8</charset>
 									<docencoding>UTF-8</docencoding>
-									<!--
-                                        <additionalJOption>-Xdoclint:none</additionalJOption>
-                                    -->
+									<doclint>none</doclint>
 								</configuration>
 							</execution>
 						</executions>
@@ -492,11 +491,13 @@
 					<plugin>
 						<groupId>org.sonatype.central</groupId>
 						<artifactId>central-publishing-maven-plugin</artifactId>
-						<version>0.8.0</version>
+						<version>0.12.0</version>
 						<extensions>true</extensions>
 						<configuration>
 							<publishingServerId>central</publishingServerId>
 							<autoPublish>true</autoPublish>
+							<waitUntil>validated</waitUntil>
+							<skipPublishing>${maven.deploy.skip}</skipPublishing>
 						</configuration>
 					</plugin>
 				</plugins>

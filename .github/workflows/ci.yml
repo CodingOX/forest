@@ -1,0 +1,36 @@
+name: CI Build
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Build and run core regression tests
+        run: |
+          mvn -B -ntp clean install -DskipTests
+          mvn -B -ntp test -pl forest-core -DskipTests=false -Dtest="TestRelease181Fixes,com.dtflys.forest.test.TestURL,TestBaseRedirectClient"
+          mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false -Dtest="ForestAutoProxyWarningTest"

@@ -9,7 +9,7 @@
     <name>${project.artifactId}</name>
 
     <parent>
-        <groupId>com.dtflys.forest</groupId>
+        <groupId>io.github.codingox</groupId>
         <artifactId>forest</artifactId>
         <version>${revision}</version>
     </parent>
@@ -22,7 +22,7 @@
         </dependency>
 
         <dependency>
-            <groupId>com.dtflys.forest</groupId>
+            <groupId>io.github.codingox</groupId>
             <artifactId>forest-core</artifactId>
             <version>${project.parent.version}</version>
         </dependency>
@@ -74,13 +74,6 @@
             <groupId>com.google.code.gson</groupId>
             <artifactId>gson</artifactId>
             <version>${gson.version}</version>
-            <scope>test</scope>
-        </dependency>
-
-        <dependency>
-            <groupId>com.alibaba</groupId>
-            <artifactId>fastjson</artifactId>
-            <version>${fastjson.version}</version>
             <scope>test</scope>
         </dependency>
 

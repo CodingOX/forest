@@ -9,7 +9,7 @@
     <name>${project.artifactId}</name>
 
     <parent>
-        <groupId>com.dtflys.forest</groupId>
+        <groupId>io.github.codingox</groupId>
         <artifactId>forest</artifactId>
         <version>${revision}</version>
     </parent>
@@ -156,7 +156,7 @@
         </dependency>
 
         <dependency>
-            <groupId>com.dtflys.forest</groupId>
+            <groupId>io.github.codingox</groupId>
             <artifactId>forest-mock</artifactId>
             <version>${revision}</version>
             <scope>test</scope>
