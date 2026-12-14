@@ -35,11 +35,16 @@ import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.Lazy;
 import com.dtflys.forest.utils.ForestDataType;
+import com.dtflys.forest.utils.NameUtils;
+import com.dtflys.forest.utils.ReflectUtils;
 
 import java.io.InputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Type;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
@@ -212,11 +217,17 @@ public class ForestFastjson2Converter implements ForestJsonConverter {
             return convertToJavaObject(obj.toString(), LinkedHashMap.class);
         }
         final JSONObject jsonObject = (JSONObject) Optional.ofNullable(JSON.toJSON(obj)).orElse(new JSONObject());
+        // fastjson2 2.0.6x 的 JSON.toJSON(obj) 会把 Lazy Lambda 属性误转为含循环引用的 JSONObject，
+        // 此处按 ForestJacksonConverter 的策略通过 getter 还原原始 Lazy 实例后再执行延迟求值，保证对新旧 fastjson2 均兼容
+        final Map<String, Object> lazyProps = extractLazyProperties(obj);
         final Map<String, Object> map = new LinkedHashMap<>();
         if (!jsonObject.isEmpty()) {
             for (final Map.Entry<String, Object> entry : jsonObject.entrySet()) {
                 final String name = entry.getKey();
-                final Object value = entry.getValue();
+                if (options != null && options.shouldExclude(name)) {
+                    continue;
+                }
+                final Object value = lazyProps.containsKey(name) ? lazyProps.get(name) : entry.getValue();
                 if (!Lazy.isEvaluatingLazyValue(value, request)) {
                     if (options != null) {
                         final Object evalValue = options.getValue(value, request);
@@ -230,6 +241,34 @@ public class ForestFastjson2Converter implements ForestJsonConverter {
             }
         }
         return map;
+    }
+
+    /**
+     * 通过公开无参 getter 提取 POJO 上声明为 {@link Lazy} 类型的属性，避免 fastjson2 将 Lambda 误序列化为 JSONObject
+     */
+    private static Map<String, Object> extractLazyProperties(final Object obj) {
+        final Method[] methods = ReflectUtils.getMethods(obj.getClass());
+        Map<String, Object> lazyProps = null;
+        for (final Method method : methods) {
+            if (Lazy.class.isAssignableFrom(method.getReturnType()) && method.getParameterCount() == 0) {
+                final String methodName = method.getName();
+                if (!NameUtils.isGetter(methodName)) {
+                    continue;
+                }
+                try {
+                    final Object val = method.invoke(obj);
+                    if (val instanceof Lazy) {
+                        if (lazyProps == null) {
+                            lazyProps = new LinkedHashMap<>();
+                        }
+                        lazyProps.put(NameUtils.propNameFromGetter(methodName), val);
+                    }
+                } catch (IllegalAccessException | InvocationTargetException e) {
+                    throw new ForestRuntimeException(e);
+                }
+            }
+        }
+        return lazyProps != null ? lazyProps : Collections.emptyMap();
     }
 
     @Override

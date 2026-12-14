@@ -7,6 +7,13 @@
 
 ## [Unreleased]
 
+### Security
+- **兼容范围内升级安全依赖、修复已知 CVE 与根 POM/BOM 传递污染（#9）**
+  - **解除根 POM 的 Spring Boot 2.7 BOM 全局污染**：移除根 `pom.xml` 对 `spring-boot-dependencies:2.7.18` 的全局导入，由 `forest-spring-boot-starter` 与 `forest-spring-boot3-starter` 各自导入对应版本 BOM（Boot 3 升级至 `3.5.16`，告别已 EOL 的 `3.1.4`），彻底消除下游模块被反向降级 `json-path` 至 `2.7.0`（CVE-2023-51074）及 `forest-spring-boot3-starter` 混入 Boot 2.7 / Spring 5.3 / `snakeyaml:1.30` 的缺陷。
+  - **运行时传递依赖安全升级（全量保持 JDK 8 与 v1.x 向后兼容）**：`json-path` `2.9.0 → 2.10.0`（自带 `json-smart:2.6.0`，消除高危 CVE-2024-57699）、显式提升 `okio` 至 `1.17.6`（在 #1 升级 OkHttp 4 落地前先消除 CVE-2023-3635）、`httpclient`/`httpcore` 对齐至 4.x 最终版 `4.5.14`/`4.4.16`、`commons-io` `2.18.0 → 2.22.0`、`hutool-core` `5.8.35 → 5.8.48`、`protobuf-java` `3.25.5 → 3.25.9`、`slf4j-api` `2.0.16 → 2.0.20`；Boot 2 Starter 锁定 `snakeyaml:1.33`。
+  - **清理 Starter 与根 POM 传递污染及隐式依赖泄漏**：移除 `forest-spring-boot3-starter` 未使用的 `caffeine:3.1.8`；为两版 Starter 的 `spring-boot-configuration-processor` 补齐 `<optional>true</optional>`；将根 POM 的 `mockserver-netty` 与 `xercesImpl` 收敛至 `test` scope，并同步修复此前被隐式遮蔽的 4 处源码问题（`MappingURLTemplate` 改用 JDK 原生 `ThreadLocalRandom` 替代未声明的 `commons-lang3`、`ForestConvertException` 修复误导包 `org.joda.time.convert.Converter` 为 `ForestConverter`、`HttpclientForestResponse` 删除未用 `javax.mail` 导入、`forest-core` 显式声明 `javax.servlet-api:provided` 与 `kotlinx-coroutines-core:1.8.1`）。
+  - **可选/编译期/测试期依赖 CVE 治理**：`fastjson` `1.2.83 → 1.2.84`（CVE-2026-16723）、`fastjson2` `2.0.53 → 2.0.66`（同步修复 `ForestFastjson2Converter.convertObjectToMap` 在 `fastjson2 2.0.6x` 下误将 POJO 中的 `Lazy` Lambda 转为循环 `JSONObject` 的兼容性问题）、`jackson` `2.18.2 → 2.18.13`（17 项漏洞）、`spring-framework` `5.3.20 → 5.3.39`、`commons-fileupload` `1.5 → 1.6.0`（CVE-2025-48976）、`commons-lang3` `3.9 → 3.22.0`（CVE-2025-48924）、`netty-all` `4.1.115.Final → 4.1.142.Final`（25 项漏洞）、`logback` `1.5.15 → 1.5.38`、`log4j` `2.17.1 → 2.25.6`。
+
 ### Added
 - **升级 `maven-surefire-plugin` 至 `3.5.2` 并建立离线单测门禁（#6）**
   - 根 `pom.xml` 升级 `maven-surefire-plugin`（`2.18.1` → `3.5.2`）并显式绑定 `surefire-junit47`，杜绝子模块传递引入 JUnit Platform 时静默执行 0 条 JUnit 4 用例的假绿灯问题；移除 `forest-spring-boot-starter/pom.xml` 中重复锁死的 `2.18.1` 配置。

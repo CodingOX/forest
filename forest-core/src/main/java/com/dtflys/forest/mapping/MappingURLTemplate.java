@@ -10,12 +10,12 @@ import com.dtflys.forest.http.*;
 import com.dtflys.forest.reflection.ForestMethod;
 import com.dtflys.forest.utils.ForestCache;
 import com.dtflys.forest.utils.StringUtils;
-import org.apache.commons.lang3.RandomUtils;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
 import java.util.Collection;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 
 import static com.dtflys.forest.Forest.constant;
 
@@ -367,12 +367,13 @@ public class MappingURLTemplate extends MappingTemplate {
         if (value instanceof Collection) {
             Collection collection = (Collection) value;
             int len = collection.size();
-            int index = RandomUtils.nextInt(0, len);
+            // 使用 JDK 原生 ThreadLocalRandom，避免隐式依赖未声明的 commons-lang3
+            int index = len > 0 ? ThreadLocalRandom.current().nextInt(len) : 0;
             return collection.toArray()[index];
         }
         if (value.getClass().isArray()) {
             int len = Array.getLength(value);
-            int index = RandomUtils.nextInt(0, len);
+            int index = len > 0 ? ThreadLocalRandom.current().nextInt(len) : 0;
             return Array.get(value, index);
         }
         return super.postValueRender(value, enable);

@@ -1,17 +1,16 @@
 package com.dtflys.forest.exceptions;
 
 import com.dtflys.forest.converter.ForestConverter;
-import org.joda.time.convert.Converter;
 
 public class ForestConvertException extends ForestRuntimeException {
 
-    private final Class<? extends Converter> converterClass;
+    private final Class<? extends ForestConverter> converterClass;
 
     public ForestConvertException(ForestConverter<?> converter, Throwable th) {
         super("[Forest] " + converter.getDataType().getName() +
                 " converter: '" + converter.getClass().getSimpleName() +
                 "' error: " + errorMessage(th), th);
-        this.converterClass = (Class<? extends Converter>) converter.getClass();
+        this.converterClass = converter.getClass();
     }
 
     private static String errorMessage(Throwable th) {
@@ -24,7 +23,7 @@ public class ForestConvertException extends ForestRuntimeException {
         return errorMessage(th.getCause());
     }
 
-    public Class<? extends Converter> getConverterClass() {
+    public Class<? extends ForestConverter> getConverterClass() {
         return converterClass;
     }
 }

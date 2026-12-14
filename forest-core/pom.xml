@@ -23,7 +23,8 @@
         <jgitflow-plugin.version>1.0-m4.3</jgitflow-plugin.version>
         <versions-plugin.version>2.1</versions-plugin.version>
         <kotlin.version>1.9.23</kotlin.version>
-        <kotlinx.version>1.10.1</kotlinx.version>
+        <!-- 对齐 Kotlin 1.9 编译基线（metadata 1.9 可同时被 Kotlin 1.9/2.x 下游读取；避免原 1.10.1 的 2.1 metadata 依赖旧 Boot 2.7 BOM 静默降级至 1.6.4） -->
+        <kotlinx.version>1.8.1</kotlinx.version>
 
         <kotlin.compiler.incremental>true</kotlin.compiler.incremental>
         <surefire.excludedGroups>com.dtflys.forest.mock.OnlineTest</surefire.excludedGroups>
@@ -73,6 +74,13 @@
             <version>${okhttp.version}</version>
         </dependency>
 
+        <!-- 在 OkHttp 4 升级 (#1) 落地前，显式提升 okio 至 1.17.6 消除 CVE-2023-3635（与 OkHttp 3.14.9 完全兼容） -->
+        <dependency>
+            <groupId>com.squareup.okio</groupId>
+            <artifactId>okio</artifactId>
+            <version>${okio.version}</version>
+        </dependency>
+
         <dependency>
             <groupId>commons-io</groupId>
             <artifactId>commons-io</artifactId>
@@ -90,6 +98,14 @@
             <groupId>com.github.spotbugs</groupId>
             <artifactId>spotbugs-annotations</artifactId>
             <version>${spotbugs-annotations.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- 供 ForestCookie#toJavaCookie() 使用的可选 Servlet API，显式声明 provided 替代原隐式传递 -->
+        <dependency>
+            <groupId>javax.servlet</groupId>
+            <artifactId>javax.servlet-api</artifactId>
+            <version>4.0.1</version>
             <scope>provided</scope>
         </dependency>
 
@@ -210,6 +226,14 @@
             <groupId>net.bytebuddy</groupId>
             <artifactId>byte-buddy-agent</artifactId>
             <version>${byte-buddy.version}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- JDK 17 运行 forest-core 测试中 javax.xml.bind 注解用例所需（仅 test scope） -->
+        <dependency>
+            <groupId>javax.xml.bind</groupId>
+            <artifactId>jaxb-api</artifactId>
+            <version>2.3.1</version>
             <scope>test</scope>
         </dependency>
 
