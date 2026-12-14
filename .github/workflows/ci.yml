@@ -32,7 +32,14 @@ jobs:
 
       - name: Build all modules and run full forest-core offline tests
         run: |
-          mvn -B -ntp clean install -DskipTests
+          for attempt in 1 2 3; do
+            extra_args=""
+            [ "$attempt" -gt 1 ] && extra_args="-U"
+            mvn -B -ntp $extra_args -Daether.connector.http.retryHandler.count=3 clean install -DskipTests && break
+            [ "$attempt" -eq 3 ] && exit 1
+            echo "Maven install failed (attempt $attempt), retrying in 5s..."
+            sleep 5
+          done
           mvn -B -ntp test -pl forest-core -DskipTests=false
 
   ecosystem-offline-tests:
@@ -51,7 +58,14 @@ jobs:
 
       - name: Build all modules and run ecosystem offline tests
         run: |
-          mvn -B -ntp clean install -DskipTests
+          for attempt in 1 2 3; do
+            extra_args=""
+            [ "$attempt" -gt 1 ] && extra_args="-U"
+            mvn -B -ntp $extra_args -Daether.connector.http.retryHandler.count=3 clean install -DskipTests && break
+            [ "$attempt" -eq 3 ] && exit 1
+            echo "Maven install failed (attempt $attempt), retrying in 5s..."
+            sleep 5
+          done
           mvn -B -ntp test -pl forest-jaxb,forest-jakarta-xml -DskipTests=false
           mvn -B -ntp test -pl forest-reactor -DskipTests=false -Dtest="MonoTest"
           # 依赖公网的历史用例已通过 @Category(OnlineTest.class) 自动排除
