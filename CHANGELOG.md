@@ -7,7 +7,18 @@
 
 ## [Unreleased]
 
+### Added
+- **升级 `maven-surefire-plugin` 至 `3.5.2` 并建立离线单测门禁（#6）**
+  - 根 `pom.xml` 升级 `maven-surefire-plugin`（`2.18.1` → `3.5.2`）并显式绑定 `surefire-junit47`，杜绝子模块传递引入 JUnit Platform 时静默执行 0 条 JUnit 4 用例的假绿灯问题；移除 `forest-spring-boot-starter/pom.xml` 中重复锁死的 `2.18.1` 配置。
+  - 在 `forest-mock` 新增 `OnlineTest` 分组标记，配合 JUnit 4 `@Category(OnlineTest.class)` 与 `${surefire.excludedGroups}` 自动隔离 Boot 2 / Boot 3 / Solon 中依赖公网的历史测试（`Test0`/`Test1`/`Test2`/`SSLTest`/`SSLTest2`/`TestConverterBeanListener`/`DemoTest`）。
+  - 扩展 `.github/workflows/ci.yml` 为 `core-offline-tests` 与 `ecosystem-offline-tests` 双并行 Job，覆盖 `forest-core` 全量离线测试与 `forest-jaxb`/`forest-jakarta-xml`/`forest-reactor`/`forest-spring-boot3-test`/`forest-solon-plugin` 离线套件。
+- **新增三套高性价比核心单元测试套件（`forest-core`）**
+  - `TestBackendContract`（42 用例，双后端 × 3 JSON 转换器）：覆盖 `204`/`304`/`HEAD` 空响应体、响应头 `charset` 编码优先级、`executeAsStream` 连接池复用、`503` 重试边界、非 2xx 错误体保留与多值响应头。
+  - `TestSSEProtocolEdgeCases`（30 用例，双后端 × 3 JSON 转换器）：覆盖 TCP 小分片跨多字节 UTF-8 拆行、心跳注释行穿插、客户端提前 `close()` 释放连接、非 2xx 错误体读取与连接失败回调、自定义线程池 `asyncListen`。
+  - `TestConcurrencySafety`（4 用例）：覆盖 `ForestCache` 多线程并发有界 LRU 淘汰与 `expireAfterAccess` 过期重建、`ForestConfiguration` 并发建代理与变量隔离、12 线程 120 次并发请求零串态。
+
 ### Fixed
+- **修复 `TestDownloadClient` 中 `MockResponse.setBody(buffer)` 与 `buffer.readAll()` 共用可变 `Buffer` 引发的偶发 `Read timed out` 竞态，并恢复 `forest-spring-boot-test` 的 `BaseSpringBootTest` 跨类包名清理（#6）**
 - **修复文件上传中文文件名乱码，并支持 RFC 5987 `filename*=UTF-8''`（#3，上游 #266 / #252）**
   - 在 `AbstractBodyBuilder` 新增统一的 `buildMultipartContentDisposition()` 与 RFC 5987 编码实现：纯 ASCII 文件名保持原 `filename="..."` 格式完全向后兼容；包含中文等非 ASCII 字符时同时输出 `filename="..."` 与 `filename*=UTF-8''...`，同时兼容传统 UTF-8 服务端与按 ISO-8859-1 / RFC 5987 解析的服务端（如 multer / busboy）。
   - 在 `OkHttp3BodyBuilder`（通过 `Headers.Builder#addUnsafeNonAscii`）与 `HttpclientBodyBuilder`（通过 `FormBodyPartBuilder`）双后端统一接入该逻辑。

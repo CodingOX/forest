@@ -19,6 +19,7 @@ import static org.junit.Assert.assertTrue;
  **/
 @SolonTest(env = "test1")
 @RunWith(SolonJUnit4ClassRunner.class)
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class TestConverterBeanListener {
 
     @Inject

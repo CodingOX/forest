@@ -28,6 +28,7 @@ import static org.junit.Assert.assertTrue;
 @ContextConfiguration(classes = TestConverterBeanListener.class)
 @ComponentScan(basePackageClasses = ConverterTestConfiguration.class)
 @EnableAutoConfiguration
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class TestConverterBeanListener extends BaseSpringBootTest {
 
     @Resource

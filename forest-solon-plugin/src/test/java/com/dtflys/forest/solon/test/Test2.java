@@ -21,6 +21,7 @@ import static org.junit.Assert.assertEquals;
 @RunWith(SolonJUnit4ClassRunner.class)
 @Import(scanPackages = {"com.dtflys.forest.solon.test.client2", "com.dtflys.forest.solon.test.interceptor"})
 @SolonTest(env = "test2", scanning = false)
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class Test2 {
 
     @Inject

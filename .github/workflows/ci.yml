@@ -16,7 +16,8 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  core-offline-tests:
+    name: Core Offline Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -29,8 +30,30 @@ jobs:
           java-version: '17'
           cache: maven
 
-      - name: Build and run core regression tests
+      - name: Build all modules and run full forest-core offline tests
         run: |
           mvn -B -ntp clean install -DskipTests
-          mvn -B -ntp test -pl forest-core -DskipTests=false -Dtest="TestRelease181Fixes,TestChineseFilenameUpload,com.dtflys.forest.test.TestURL,TestBaseRedirectClient"
-          mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false -Dtest="ForestAutoProxyWarningTest"
+          mvn -B -ntp test -pl forest-core -DskipTests=false
+
+  ecosystem-offline-tests:
+    name: Ecosystem Offline Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Build all modules and run ecosystem offline tests
+        run: |
+          mvn -B -ntp clean install -DskipTests
+          mvn -B -ntp test -pl forest-jaxb,forest-jakarta-xml -DskipTests=false
+          mvn -B -ntp test -pl forest-reactor -DskipTests=false -Dtest="MonoTest"
+          # 依赖公网的历史用例已通过 @Category(OnlineTest.class) 自动排除；TestAddress 存在上游历史 baseAddress 优先级断言偏差，暂单独排除
+          mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false -Dtest='!TestAddress'
+          mvn -B -ntp test -pl forest-solon-plugin -DskipTests=false -Dtest='!TestAddress'

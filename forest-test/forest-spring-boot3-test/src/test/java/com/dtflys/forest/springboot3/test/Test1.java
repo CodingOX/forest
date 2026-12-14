@@ -29,6 +29,7 @@ import static org.junit.Assert.assertTrue;
 @SpringBootTest
 @ContextConfiguration(classes = Test1.class)
 @EnableAutoConfiguration
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class Test1 extends BaseSpringBootTest {
 
     @Resource

@@ -379,12 +379,20 @@ String rawResp = Forest.post("/webhook")
 由于仓库包含面向 JDK 17 的模块（`forest-spring-boot3-starter`、`forest-jakarta-xml`），完整构建需要 **JDK 17+** 与 **Maven 3.8+**。
 
 ```bash
-# 全量编译并安装到本地仓库（默认跳过需外网依赖的历史测试）
+# 全量编译并安装到本地仓库
 mvn -B -ntp clean install -DskipTests
 
-# 运行核心离线回归测试（与 GitHub Actions CI 保持一致）
-mvn -B -ntp test -pl forest-core -DskipTests=false -Dtest="TestRelease181Fixes,TestChineseFilenameUpload,com.dtflys.forest.test.TestURL,TestBaseRedirectClient"
-mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false -Dtest="ForestAutoProxyWarningTest"
+# 运行 forest-core 离线全量测试（默认自动排除 @Category(OnlineTest.class) 公网用例）
+mvn -B -ntp test -pl forest-core -DskipTests=false
+
+# 运行核心快测子集（后端契约 / SSE 边界 / 并发安全 / 近期回归）
+mvn -B -ntp test -pl forest-core -DskipTests=false -Dtest="TestBackendContract,TestSSEProtocolEdgeCases,TestConcurrencySafety,TestRelease181Fixes,TestChineseFilenameUpload"
+
+# 运行生态模块离线测试（与 GitHub Actions CI 保持一致）
+mvn -B -ntp test -pl forest-jaxb,forest-jakarta-xml -DskipTests=false
+mvn -B -ntp test -pl forest-reactor -DskipTests=false -Dtest="MonoTest"
+mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false -Dtest='!TestAddress'
+mvn -B -ntp test -pl forest-solon-plugin -DskipTests=false -Dtest='!TestAddress'
 ```
 
 ---

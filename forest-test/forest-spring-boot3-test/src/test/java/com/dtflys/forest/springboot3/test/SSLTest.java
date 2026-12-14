@@ -26,6 +26,7 @@ import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
 @SpringBootTest
 @ContextConfiguration(classes = SSLTest.class)
 @EnableAutoConfiguration
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class SSLTest extends BaseSpringBootTest {
 
     @Resource

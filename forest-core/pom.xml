@@ -26,6 +26,7 @@
         <kotlinx.version>1.10.1</kotlinx.version>
 
         <kotlin.compiler.incremental>true</kotlin.compiler.incremental>
+        <surefire.excludedGroups>com.dtflys.forest.mock.OnlineTest</surefire.excludedGroups>
     </properties>
 
     <dependencies>

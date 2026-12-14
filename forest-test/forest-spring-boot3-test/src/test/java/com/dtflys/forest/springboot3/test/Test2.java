@@ -28,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ContextConfiguration(classes = Test2.class)
 @ComponentScan(basePackageClasses = GlobalInterceptor.class)
 @EnableAutoConfiguration
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class Test2 extends BaseSpringBootTest {
 
     @Resource

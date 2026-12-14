@@ -33,6 +33,7 @@ import static org.junit.Assert.assertTrue;
 @RunWith(SolonJUnit4ClassRunner.class)
 @Import(scanPackages = {"com.dtflys.forest.solon.test.client0", "com.dtflys.forest.solon.test.service"})
 @SolonTest(env = "test0", scanning = false)
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class Test0 {
 
     @Inject

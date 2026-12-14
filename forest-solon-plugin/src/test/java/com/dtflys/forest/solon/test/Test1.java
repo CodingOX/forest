@@ -25,6 +25,7 @@ import static org.junit.Assert.*;
 @RunWith(SolonJUnit4ClassRunner.class)
 @Import(BaiduClient.class)
 @SolonTest(env = "test1", scanning = false)
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class Test1 {
 
     @Inject

@@ -41,6 +41,7 @@ import static org.junit.Assert.assertTrue;
 @ContextConfiguration(classes = Test0.class)
 @EnableAutoConfiguration
 @ComponentScan(basePackages = "com.dtflys.forest.springboot3.test.service")
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class Test0 extends BaseSpringBootTest {
 
     @Resource

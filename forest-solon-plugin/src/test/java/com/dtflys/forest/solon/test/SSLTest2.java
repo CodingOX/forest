@@ -23,6 +23,7 @@ import static org.junit.Assert.assertEquals;
 //@RunWith(SolonJUnit4ClassRunner.class)
 //@SolonTest(env = "ssl2")
 @Deprecated
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class SSLTest2 {
 
     @Inject

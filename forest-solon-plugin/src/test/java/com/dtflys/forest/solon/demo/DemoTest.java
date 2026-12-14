@@ -9,6 +9,7 @@ import org.noear.solon.test.SolonJUnit4ClassRunner;
 
 @Component("gitee")
 @RunWith(SolonJUnit4ClassRunner.class)
+@org.junit.experimental.categories.Category(com.dtflys.forest.mock.OnlineTest.class)
 public class DemoTest implements LoadBalance {
     @Inject
     GiteeApi giteeApi;
