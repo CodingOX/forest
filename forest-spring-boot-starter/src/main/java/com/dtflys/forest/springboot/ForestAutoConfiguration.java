@@ -13,20 +13,14 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.DependsOn;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Role;
-
-import javax.annotation.Resource;
 
 @Configuration
 @EnableConfigurationProperties({ForestConfigurationProperties.class})
 @Import({ForestScannerRegister.class})
 @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
 public class ForestAutoConfiguration {
-
-    @Resource
-    private ConfigurableApplicationContext applicationContext;
 
     @Bean
     @ConditionalOnMissingBean
@@ -51,28 +45,26 @@ public class ForestAutoConfiguration {
 
 
     @Bean
-    @DependsOn("forestBeanProcessor")
     @ConditionalOnMissingBean
     @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
-    public ForestBeanRegister forestBeanRegister(SpringForestProperties properties,
-                                                    SpringForestObjectFactory forestObjectFactory,
-                                                    SpringInterceptorFactory forestInterceptorFactory,
-                                                    ForestConfigurationProperties forestConfigurationProperties) {
-        ForestBeanRegister register = new ForestBeanRegister(
+    public static ForestBeanRegister forestBeanRegister(ConfigurableApplicationContext applicationContext,
+                                                        SpringForestProperties properties,
+                                                        SpringForestObjectFactory forestObjectFactory,
+                                                        SpringInterceptorFactory forestInterceptorFactory,
+                                                        ForestConfigurationProperties forestConfigurationProperties) {
+        // 声明为 static，避免过早实例化 ForestAutoConfiguration 触发 BeanPostProcessorChecker 警告
+        return new ForestBeanRegister(
                 applicationContext,
                 forestConfigurationProperties,
                 properties,
                 forestObjectFactory,
                 forestInterceptorFactory);
-        register.registerForestConfiguration();
-        register.registerScanner();
-        return register;
     }
 
     @Bean
     @ConditionalOnMissingBean
     @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
-    public ForestBeanProcessor forestBeanProcessor() {
+    public static ForestBeanProcessor forestBeanProcessor() {
         return new ForestBeanProcessor();
     }
 

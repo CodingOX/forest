@@ -18,12 +18,14 @@ import com.dtflys.forest.springboot.properties.ForestConverterItemProperties;
 import com.dtflys.forest.springboot.properties.ForestSSLKeyStoreProperties;
 import com.dtflys.forest.utils.ForestDataType;
 import com.dtflys.forest.utils.StringUtils;
-import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.config.BeanDefinition;
-import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.support.BeanDefinitionBuilder;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
+import org.springframework.beans.factory.support.BeanDefinitionRegistryPostProcessor;
 import org.springframework.beans.factory.support.ManagedMap;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.cglib.core.ReflectUtils;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.ResourceLoaderAware;
@@ -38,7 +40,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
-public class ForestBeanRegister implements ResourceLoaderAware, BeanPostProcessor {
+public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRegistryPostProcessor {
 
     private final ConfigurableApplicationContext applicationContext;
 
@@ -68,6 +70,20 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanPostProcesso
     @Override
     public void setResourceLoader(ResourceLoader resourceLoader) {
         this.resourceLoader = resourceLoader;
+    }
+
+    @Override
+    public void postProcessBeanDefinitionRegistry(BeanDefinitionRegistry registry) {
+        // BeanDefinitionRegistryPostProcessor 执行早于 ConfigurationPropertiesBindingPostProcessor，
+        // 需先通过 Spring Boot Binder 显式绑定 forest.* 配置，确保 application.yml 属性（如 bean-id）完整生效
+        Binder.get(applicationContext.getEnvironment())
+                .bind("forest", Bindable.ofInstance(forestConfigurationProperties));
+        registerForestConfiguration();
+        registerScanner();
+    }
+
+    @Override
+    public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) {
     }
 
 
@@ -292,15 +308,5 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanPostProcesso
         }
         scanner.doScan(org.springframework.util.StringUtils.toStringArray(basePackages));
         return scanner;
-    }
-
-    @Override
-    public Object postProcessBeforeInitialization(Object bean, String beanName) throws BeansException {
-        return bean;
-    }
-
-    @Override
-    public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
-        return bean;
     }
 }
