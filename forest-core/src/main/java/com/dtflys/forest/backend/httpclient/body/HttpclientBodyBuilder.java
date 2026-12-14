@@ -15,7 +15,10 @@ import org.apache.http.client.methods.HttpEntityEnclosingRequestBase;
 import org.apache.http.entity.ByteArrayEntity;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
+import org.apache.http.entity.mime.FormBodyPart;
+import org.apache.http.entity.mime.FormBodyPartBuilder;
 import org.apache.http.entity.mime.HttpMultipartMode;
+import org.apache.http.entity.mime.MIME;
 import org.apache.http.entity.mime.MultipartEntityBuilder;
 import org.apache.http.entity.mime.content.AbstractContentBody;
 
@@ -83,40 +86,31 @@ public class HttpclientBodyBuilder<T extends HttpEntityEnclosingRequestBase> ext
         if (StringUtils.isNotEmpty(boundary)) {
             entityBuilder.setBoundary(boundary);
         }
-        // 解决文件名乱码问题
+        // 统一使用 UTF-8（或请求指定字符集）+ RFC6532 模式，修复仅上传单文件时回退 STRICT/US-ASCII 导致中文文件名变 ???? 乱码的问题
         ForestJsonConverter jsonConverter = request.getConfiguration().getJsonConverter();
-        Charset httpCharset = charset;
-        Charset itemCharset = StandardCharsets.UTF_8;
-        if (charset != null) {
-            itemCharset = charset;
-        }
-        boolean needSetMode = false;
+        Charset effectiveCharset = charset != null ? charset : StandardCharsets.UTF_8;
+        entityBuilder.setCharset(effectiveCharset);
+        entityBuilder.setMode(HttpMultipartMode.RFC6532);
         for (ForestRequestBody item : request.body()) {
             if (item instanceof NameValueRequestBody) {
-                needSetMode = true;
                 NameValueRequestBody nameValueItem = (NameValueRequestBody) item;
                 String name = nameValueItem.getName();
                 Object value = nameValueItem.getValue();
                 String partContentType = nameValueItem.getContentType();
-                addMultipart(entityBuilder, name, value, partContentType, itemCharset, jsonConverter);
+                addMultipart(entityBuilder, name, value, partContentType, effectiveCharset, jsonConverter);
 
             } else if (item instanceof ObjectRequestBody) {
                 Object obj = ((ObjectRequestBody) item).getObject();
                 if (obj == null) {
                     continue;
                 }
-                needSetMode = true;
                 Map<String, Object> attrs = jsonConverter.convertObjectToMap(obj, request);
                 for (Map.Entry<String, Object> entry : attrs.entrySet()) {
                     String name = entry.getKey();
                     Object value = entry.getValue();
-                    addMultipart(entityBuilder, name, value, null, itemCharset, jsonConverter);
+                    addMultipart(entityBuilder, name, value, null, effectiveCharset, jsonConverter);
                 }
             }
-        }
-        if (needSetMode) {
-            entityBuilder.setCharset(httpCharset);
-            entityBuilder.setMode(HttpMultipartMode.RFC6532);
         }
         List<ForestMultipart> multiparts = request.getMultiparts();
         for (ForestMultipart multipart : multiparts) {
@@ -127,13 +121,13 @@ public class HttpclientBodyBuilder<T extends HttpEntityEnclosingRequestBase> ext
             ContentType ctype = null;
 
             if (StringUtils.isNotEmpty(partContentType)) {
-                ctype = ContentType.create(partContentType, httpCharset);
+                ctype = ContentType.create(partContentType, effectiveCharset);
             }
             if (ctype == null) {
                 String mimeType = URLConnection.guessContentTypeFromName(fileName);
                 if (mimeType == null) {
                     // guess this is a video uploading
-                    ctype = ContentType.create(com.dtflys.forest.backend.ContentType.MULTIPART_FORM_DATA, httpCharset);
+                    ctype = ContentType.create(com.dtflys.forest.backend.ContentType.MULTIPART_FORM_DATA, effectiveCharset);
                 } else {
                     ctype = ContentType.create(mimeType);
                 }
@@ -144,7 +138,12 @@ public class HttpclientBodyBuilder<T extends HttpEntityEnclosingRequestBase> ext
             } else {
                 contentBody = new HttpclientMultipartCommonBody(request, multipart, ctype, fileName, lifeCycleHandler);
             }
-            entityBuilder.addPart(name, contentBody);
+            // 使用 FormBodyPartBuilder 显式写入带 RFC 5987 filename*=UTF-8'' 的 Content-Disposition
+            String disposition = buildMultipartContentDisposition(name, fileName);
+            FormBodyPart part = FormBodyPartBuilder.create(name, contentBody)
+                    .setField(MIME.CONTENT_DISPOSITION, disposition)
+                    .build();
+            entityBuilder.addPart(part);
         }
         HttpEntity entity = entityBuilder.build();
         httpReq.setEntity(entity);

@@ -32,5 +32,5 @@ jobs:
       - name: Build and run core regression tests
         run: |
           mvn -B -ntp clean install -DskipTests
-          mvn -B -ntp test -pl forest-core -DskipTests=false -Dtest="TestRelease181Fixes,com.dtflys.forest.test.TestURL,TestBaseRedirectClient"
+          mvn -B -ntp test -pl forest-core -DskipTests=false -Dtest="TestRelease181Fixes,TestChineseFilenameUpload,com.dtflys.forest.test.TestURL,TestBaseRedirectClient"
           mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false -Dtest="ForestAutoProxyWarningTest"

@@ -125,7 +125,12 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
         for (ForestMultipart multipart : multiparts) {
             partsCount++;
             final RequestBody fileBody = createFileBody(request, multipart, charset, lifeCycleHandler);
-            bodyBuilder.addFormDataPart(multipart.getName(), multipart.getOriginalFileName(), fileBody);
+            final String disposition = buildMultipartContentDisposition(multipart.getName(), multipart.getOriginalFileName());
+            // 使用 addUnsafeNonAscii 允许在 filename="..." 中保留 UTF-8 字符，同时携带 RFC 5987 filename*=UTF-8''
+            final Headers partHeaders = new Headers.Builder()
+                    .addUnsafeNonAscii("Content-Disposition", disposition)
+                    .build();
+            bodyBuilder.addPart(MultipartBody.Part.create(partHeaders, fileBody));
         }
         // 没有任何 parts 的时候
         // 绕过 okhttp 的空 multipart 错误

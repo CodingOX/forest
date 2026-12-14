@@ -383,7 +383,7 @@ String rawResp = Forest.post("/webhook")
 mvn -B -ntp clean install -DskipTests
 
 # 运行核心离线回归测试（与 GitHub Actions CI 保持一致）
-mvn -B -ntp test -pl forest-core -DskipTests=false -Dtest="TestRelease181Fixes,com.dtflys.forest.test.TestURL,TestBaseRedirectClient"
+mvn -B -ntp test -pl forest-core -DskipTests=false -Dtest="TestRelease181Fixes,TestChineseFilenameUpload,com.dtflys.forest.test.TestURL,TestBaseRedirectClient"
 mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false -Dtest="ForestAutoProxyWarningTest"
 ```
 

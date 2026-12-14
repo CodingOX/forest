@@ -40,7 +40,7 @@ public class HttpclientMultipartCommonBody extends AbstractContentBody {
         super(contentType);
         this.request = request;
         this.multipart = multipart;
-        this.filename = multipart.getOriginalFileName();
+        this.filename = filename != null ? filename : multipart.getOriginalFileName();
         this.handler = handler;
         this.progressStep = request.getProgressStep();
     }

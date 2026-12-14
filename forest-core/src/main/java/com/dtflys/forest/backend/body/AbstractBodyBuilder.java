@@ -135,6 +135,95 @@ public abstract class AbstractBodyBuilder<T> implements BodyBuilder<T> {
                                  byte[] bytes,
                                  boolean mergeCharset);
 
+    /**
+     * 构造符合 RFC 7578 / RFC 5987 规范的 multipart Content-Disposition 头值。
+     * <p>
+     * 纯 ASCII 文件名保持标准 {@code filename="..."} 格式；
+     * 当文件名包含中文等非 ASCII 字符时，同时附加 {@code filename*=UTF-8''...}，
+     * 兼顾传统按 RFC 6532 UTF-8 解析的服务端与按 ISO-8859-1 / RFC 5987 解析的服务端（如 multer/busboy）。
+     *
+     * @param name     表单字段名
+     * @param filename 上传文件名，可为 {@code null}
+     * @return 完整的 Content-Disposition 头值
+     */
+    protected static String buildMultipartContentDisposition(String name, String filename) {
+        StringBuilder disposition = new StringBuilder("form-data; name=");
+        appendQuotedMultipartString(disposition, name == null ? "" : name);
+        if (filename != null) {
+            disposition.append("; filename=");
+            appendQuotedMultipartString(disposition, filename);
+            if (containsNonAscii(filename)) {
+                disposition.append("; filename*=UTF-8''");
+                disposition.append(encodeRfc5987(filename));
+            }
+        }
+        return disposition.toString();
+    }
 
+    /**
+     * 对 multipart quoted-string 参数值进行安全转义（参照 RFC 7578 / WHATWG Multipart 规范）。
+     */
+    private static void appendQuotedMultipartString(StringBuilder target, String key) {
+        target.append('"');
+        for (int i = 0, len = key.length(); i < len; i++) {
+            char ch = key.charAt(i);
+            switch (ch) {
+                case '\n':
+                    target.append("%0A");
+                    break;
+                case '\r':
+                    target.append("%0D");
+                    break;
+                case '"':
+                    target.append("%22");
+                    break;
+                default:
+                    target.append(ch);
+                    break;
+            }
+        }
+        target.append('"');
+    }
+
+    /**
+     * 判断字符串是否包含任意非 ASCII 字符。
+     */
+    private static boolean containsNonAscii(String value) {
+        for (int i = 0, len = value.length(); i < len; i++) {
+            if (value.charAt(i) > 0x7F) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 按 RFC 5987 Section 3.2.1 规范对文件名执行 UTF-8 百分号编码（仅保留 attr-char，空格编码为 %20）。
+     */
+    protected static String encodeRfc5987(String value) {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        StringBuilder sb = new StringBuilder(bytes.length * 3);
+        final char[] hex = "0123456789ABCDEF".toCharArray();
+        for (byte b : bytes) {
+            int c = b & 0xFF;
+            if (isRfc5987AttrChar(c)) {
+                sb.append((char) c);
+            } else {
+                sb.append('%');
+                sb.append(hex[(c >>> 4) & 0x0F]);
+                sb.append(hex[c & 0x0F]);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean isRfc5987AttrChar(int c) {
+        return (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9')
+                || c == '!' || c == '#' || c == '$' || c == '&'
+                || c == '+' || c == '-' || c == '.' || c == '^'
+                || c == '_' || c == '`' || c == '|' || c == '~';
+    }
 
 }

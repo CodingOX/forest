@@ -7,8 +7,20 @@
 
 ## [Unreleased]
 
+### Fixed
+- **修复文件上传中文文件名乱码，并支持 RFC 5987 `filename*=UTF-8''`（#3，上游 #266 / #252）**
+  - 在 `AbstractBodyBuilder` 新增统一的 `buildMultipartContentDisposition()` 与 RFC 5987 编码实现：纯 ASCII 文件名保持原 `filename="..."` 格式完全向后兼容；包含中文等非 ASCII 字符时同时输出 `filename="..."` 与 `filename*=UTF-8''...`，同时兼容传统 UTF-8 服务端与按 ISO-8859-1 / RFC 5987 解析的服务端（如 multer / busboy）。
+  - 在 `OkHttp3BodyBuilder`（通过 `Headers.Builder#addUnsafeNonAscii`）与 `HttpclientBodyBuilder`（通过 `FormBodyPartBuilder`）双后端统一接入该逻辑。
+  - 修复 `HttpclientBodyBuilder` 在仅上传单文件（无其他普通表单字段）时未设置 `HttpMultipartMode.RFC6532` 与字符集、回退 `STRICT/US-ASCII` 导致中文文件名变 `????` 乱码的问题。
+  - 修复 `ForestRequest.addFile(String, File, String, String)` 与 `HttpclientMultipartCommonBody` 构造函数忽略自定义 `filename` 参数的问题。
+  - 新增双后端端到端回归测试 `TestChineseFilenameUpload` 并纳入 GitHub Actions CI 门禁。
+
+### Changed
+- **从 `forest-core` 移除冗余的 `cn.hutool:hutool-cache` 依赖（#2）**
+  - 核查全仓主代码确认已零引用 `cn.hutool.cache.*`，将 `forest-core/pom.xml` 依赖收敛为 `cn.hutool:hutool-core`，以维持 v1.x 公开 API `ForestRequest.executeAsStream(Consumer3)` 的二进制与源码向后兼容。
+
 ### Planned
-- 详见本仓库 GitHub Milestones（`v1.9.0` / `v2.0.0`）规划路线图。
+- 其余规划项详见本仓库 GitHub Milestones（`v1.9.0` / `v2.0.0`）。
 
 ---
 
