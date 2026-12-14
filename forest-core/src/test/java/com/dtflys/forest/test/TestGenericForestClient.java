@@ -470,8 +470,10 @@ public class TestGenericForestClient extends ForestClientTest {
                         .execute();
             }
             try {
-                latch.await();
+                assertThat(latch.await(30, TimeUnit.SECONDS)).isTrue();
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
             }
             assertThat(errorCount.get()).isGreaterThan(0);
 
@@ -3604,12 +3606,13 @@ public class TestGenericForestClient extends ForestClientTest {
                 .onRetry(((req, res) -> {
                     atomicRetryCount.incrementAndGet();
                 }))
+                .onError((ex, req, res) -> latch.countDown())
                 .onSuccess(((data, req, res) -> {
                     isSuccess.set(true);
                     latch.countDown();
                 }));
         request.execute();
-        latch.await();
+        assertThat(latch.await(15, TimeUnit.SECONDS)).isTrue();
         assertThat(atomicRetryCount.get()).isEqualTo(3);
         assertThat(request.getCurrentRetryCount()).isEqualTo(3);
         assertThat(isSuccess.get()).isTrue();
@@ -3661,7 +3664,7 @@ public class TestGenericForestClient extends ForestClientTest {
                     latch.countDown();
                 }));
         request.execute(InputStream.class);
-        latch.await();
+        assertThat(latch.await(15, TimeUnit.SECONDS)).isTrue();
         assertThat(isError.get()).isTrue();
         assertThat(request.getCurrentRetryCount()).isEqualTo(0);
     }
@@ -3683,7 +3686,7 @@ public class TestGenericForestClient extends ForestClientTest {
                     latch.countDown();
                 }));
         request.execute();
-        latch.await();
+        assertThat(latch.await(15, TimeUnit.SECONDS)).isTrue();
         assertThat(isError.get()).isTrue();
         assertThat(request.getCurrentRetryCount()).isEqualTo(3);
     }

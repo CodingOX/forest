@@ -15,7 +15,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * @date 2016-06-01
  */
 public class ErrorTest extends TestCase {
-    ForestConfiguration configuration = ForestConfiguration.configuration();
+    // 使用独立配置实例，避免将全局默认 ForestConfiguration 的超时污染为 10ms 影响同 JVM 后续测试
+    ForestConfiguration configuration = ForestConfiguration.createConfiguration();
     ErrorClient errorClient = configuration.createInstance(ErrorClient.class);
 
 

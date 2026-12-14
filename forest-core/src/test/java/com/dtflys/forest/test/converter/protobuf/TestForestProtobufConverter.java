@@ -41,7 +41,7 @@ public class TestForestProtobufConverter extends ForestClientTest {
     
     @BeforeClass
     public static void prepareClient() {
-        configuration = ForestConfiguration.configuration();
+        configuration = ForestConfiguration.createConfiguration();
         protobufClient = configuration.createInstance(ProtobufClient.class);
     }
 

@@ -59,24 +59,30 @@ public class TestPoolClient extends ForestClientTest {
         CountDownLatch latch = new CountDownLatch(count);
         AtomicBoolean hasOut = new AtomicBoolean(false);
         AtomicReference<ForestAbortException> exceptionRef = new AtomicReference<>(null);
-        for (int i = 0; i < count; i++) {
-            int finalI = i;
-            executorService.execute(() -> {
-                ForestResponse<String> response = poolClient.send();
-                System.out.println("i: " + finalI);
-                if (pool.getRunningPoolSize() > pool.getMaxPoolSize()) {
-                    hasOut.set(true);
-                } else {
-                    System.out.println("pool running size: " + pool.getRunningPoolSize() + ", max size: " + pool.getMaxPoolSize() + ", queue size: " + pool.getQueueSize());
-                }
-                if (response.getException() != null && response.getException() instanceof ForestAbortException) {
-//                    response.getException().printStackTrace();
-                    exceptionRef.set((ForestAbortException) response.getException());
-                }
-                latch.countDown();
-            });
+        try {
+            for (int i = 0; i < count; i++) {
+                int finalI = i;
+                executorService.execute(() -> {
+                    try {
+                        ForestResponse<String> response = poolClient.send();
+                        System.out.println("i: " + finalI);
+                        if (pool.getRunningPoolSize() > pool.getMaxPoolSize()) {
+                            hasOut.set(true);
+                        } else {
+                            System.out.println("pool running size: " + pool.getRunningPoolSize() + ", max size: " + pool.getMaxPoolSize() + ", queue size: " + pool.getQueueSize());
+                        }
+                        if (response.getException() != null && response.getException() instanceof ForestAbortException) {
+                            exceptionRef.set((ForestAbortException) response.getException());
+                        }
+                    } finally {
+                        latch.countDown();
+                    }
+                });
+            }
+            assertThat(latch.await(30, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            executorService.shutdownNow();
         }
-        latch.await();
         assertThat(hasOut.get()).isFalse();
         assertThat(exceptionRef.get()).isNotNull();
     }
@@ -98,22 +104,29 @@ public class TestPoolClient extends ForestClientTest {
         CountDownLatch latch = new CountDownLatch(count);
         AtomicBoolean hasOut = new AtomicBoolean(false);
         AtomicReference<ForestAbortException> exceptionRef = new AtomicReference<>(null);
-        for (int i = 0; i < count; i++) {
-            executorService.execute(() -> {
-                ForestResponse<String> response = poolClient.send();
-                if (pool.getRunningPoolSize() > pool.getMaxPoolSize()) {
-                    hasOut.set(true);
-                } else {
-                    System.out.println("pool running size: " + pool.getRunningPoolSize() + ", max size: " + pool.getMaxPoolSize() + ", queue size: " + pool.getQueueSize());
-                }
-                if (response.getException() != null && response.getException() instanceof ForestAbortException) {
-                    response.getException().printStackTrace();
-                    exceptionRef.set((ForestAbortException) response.getException());
-                }
-                latch.countDown();
-            });
+        try {
+            for (int i = 0; i < count; i++) {
+                executorService.execute(() -> {
+                    try {
+                        ForestResponse<String> response = poolClient.send();
+                        if (pool.getRunningPoolSize() > pool.getMaxPoolSize()) {
+                            hasOut.set(true);
+                        } else {
+                            System.out.println("pool running size: " + pool.getRunningPoolSize() + ", max size: " + pool.getMaxPoolSize() + ", queue size: " + pool.getQueueSize());
+                        }
+                        if (response.getException() != null && response.getException() instanceof ForestAbortException) {
+                            response.getException().printStackTrace();
+                            exceptionRef.set((ForestAbortException) response.getException());
+                        }
+                    } finally {
+                        latch.countDown();
+                    }
+                });
+            }
+            assertThat(latch.await(30, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            executorService.shutdownNow();
         }
-        latch.await();
         assertThat(hasOut.get()).isFalse();
         assertThat(exceptionRef.get()).isNull();
     }
@@ -139,31 +152,35 @@ public class TestPoolClient extends ForestClientTest {
         CountDownLatch latch = new CountDownLatch(count);
         AtomicBoolean hasOut = new AtomicBoolean(false);
         AtomicReference<ForestAbortException> exceptionRef = new AtomicReference<>(null);
-        for (int i = 0; i < count; i++) {
-            int finalI = i;
-            executorService.execute(() -> {
-                try {
-                    String host = finalI % 2 == 0 ? "localhost" : "127.0.0.1";
-                    ForestRequest request = poolClient.send(host);
-                    request.execute();
-                    if (pool.getRunningPoolSize() > pool.getMaxPoolSize()) {
-                        hasOut.set(true);
-                    } else {
-                        System.out.println("pool running size: " + pool.getRunningPoolSize() +
-                                ", max size: " + pool.getMaxPoolSize() +
-                                ", queue size: " + pool.getQueueSize() +
-                                ", max route size: " + pool.getMaxPoolSizePerRoute() +
-                                ", route size: " + request.route().getRequestCount().get());
+        try {
+            for (int i = 0; i < count; i++) {
+                int finalI = i;
+                executorService.execute(() -> {
+                    try {
+                        String host = finalI % 2 == 0 ? "localhost" : "127.0.0.1";
+                        ForestRequest request = poolClient.send(host);
+                        request.execute();
+                        if (pool.getRunningPoolSize() > pool.getMaxPoolSize()) {
+                            hasOut.set(true);
+                        } else {
+                            System.out.println("pool running size: " + pool.getRunningPoolSize() +
+                                    ", max size: " + pool.getMaxPoolSize() +
+                                    ", queue size: " + pool.getQueueSize() +
+                                    ", max route size: " + pool.getMaxPoolSizePerRoute() +
+                                    ", route size: " + request.route().getRequestCount().get());
+                        }
+                    } catch (ForestAbortException e) {
+                        e.printStackTrace();
+                        exceptionRef.set(e);
+                    } finally {
+                        latch.countDown();
                     }
-                } catch (ForestAbortException e) {
-                    e.printStackTrace();
-                    exceptionRef.set(e);
-                } finally {
-                    latch.countDown();
-                }
-            });
+                });
+            }
+            assertThat(latch.await(30, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            executorService.shutdownNow();
         }
-        latch.await();
         assertThat(hasOut.get()).isFalse();
         assertThat(exceptionRef.get()).isNotNull();
     }
@@ -203,7 +220,7 @@ public class TestPoolClient extends ForestClientTest {
                 latch.countDown();
             });
         }
-        latch.await();
+        assertThat(latch.await(30, TimeUnit.SECONDS)).isTrue();
         assertThat(hasOut.get()).isFalse();
         assertThat(exceptionRef.get()).isNotNull();
     }
@@ -242,7 +259,7 @@ public class TestPoolClient extends ForestClientTest {
                 }
             });
         }
-        latch.await();
+        assertThat(latch.await(30, TimeUnit.SECONDS)).isTrue();
         assertThat(hasOut.get()).isFalse();
         assertThat(exceptionRef.get()).isNotNull();
     }
