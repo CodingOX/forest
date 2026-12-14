@@ -441,13 +441,34 @@ public class ForestURL implements MappingListener {
         return ForestVariable.getIntegerValue(port, request);
     }
 
+    protected String getHostWithoutBaseURL() {
+        return ForestVariable.getStringValue(host, request);
+    }
+
+    /**
+     * 判断低优先级的 baseAddress（接口级 @Address 或全局 baseAddress）是否已被更高优先级的显式端点覆盖：
+     * 1) 请求自身已同时指定 scheme 与 host（完整 URL）；
+     * 2) baseAddress 带主机信息，但接口级 @BaseRequest(baseURL) 已声明更高优先级的主机。
+     */
+    protected boolean isBaseAddressOverridden() {
+        final String schemeStr = getSchemeWithoutBaseURL();
+        final String hostStr = getHostWithoutBaseURL();
+        if (StringUtils.isNotEmpty(schemeStr) && StringUtils.isNotEmpty(hostStr)) {
+            return true;
+        }
+        return baseAddress != null
+                && StringUtils.isNotEmpty(baseAddress.getHost())
+                && baseURL != null
+                && StringUtils.isNotEmpty(baseURL.getHost());
+    }
+
     public int getPort() {
         final Integer portInt = getPortWithoutBaseURL();
         if (URLUtils.isNotNonePort(portInt)) {
             return normalizePort(portInt, ssl);
         }
-        final String schemeStr = ForestVariable.getStringValue(scheme, request);
-        final String hostStr = ForestVariable.getStringValue(host, request);
+        final String schemeStr = getSchemeWithoutBaseURL();
+        final String hostStr = getHostWithoutBaseURL();
         // 仅当请求自身同时指定了 scheme 与 host（完整 URL 省略端口）时才按协议默认端口返回，
         // 避免仅调用 url.setScheme(...) 时误将继承自 baseAddress / baseURL 的非默认端口重置为 80/443
         if (StringUtils.isNotEmpty(schemeStr) && StringUtils.isNotEmpty(hostStr)) {
@@ -507,10 +528,9 @@ public class ForestURL implements MappingListener {
      * @return URL根路径
      */
     public String normalizeBasePath() {
-        if (StringUtils.isEmpty(basePath)) {
-            return normalizeBasePath(address.getBasePath());
-        }
-        return normalizeBasePath(basePath);
+        // 复用 getBasePath() 完整回退链路（basePath -> address -> baseAddress -> mergedURL），
+        // 避免接口级 @Address 写入 baseAddress 后 address 为空触发 NPE
+        return normalizeBasePath(getBasePath());
     }
 
 
@@ -544,7 +564,7 @@ public class ForestURL implements MappingListener {
                 return addressBasePath;
             }
         }
-        if (baseAddress != null) {
+        if (baseAddress != null && !isBaseAddressOverridden()) {
             final String baseAddressBasePath = baseAddress.getBasePath();
             if (StringUtils.isNotEmpty(baseAddressBasePath)) {
                 return baseAddressBasePath;
@@ -700,13 +720,31 @@ public class ForestURL implements MappingListener {
 
 
     public String getUserInfo() {
-        if (StringUtils.isEmpty(userInfo) && address != null) {
-            return address.getUserInfo();
+        if (StringUtils.isNotEmpty(userInfo)) {
+            return userInfo;
+        }
+        if (address != null) {
+            final String addressUserInfo = address.getUserInfo();
+            if (StringUtils.isNotEmpty(addressUserInfo)) {
+                return addressUserInfo;
+            }
         }
         if (baseURL != null) {
             final String baseUserInfo = baseURL.getUserInfo();
-            if (StringUtils.isNotEmpty(userInfo)) {
+            if (StringUtils.isNotEmpty(baseUserInfo)) {
                 return baseUserInfo;
+            }
+        }
+        if (baseAddress != null && !isBaseAddressOverridden()) {
+            final String baseAddressUserInfo = baseAddress.getUserInfo();
+            if (StringUtils.isNotEmpty(baseAddressUserInfo)) {
+                return baseAddressUserInfo;
+            }
+        }
+        if (mergedURL != null) {
+            final String mergedUserInfo = mergedURL.getUserInfo();
+            if (StringUtils.isNotEmpty(mergedUserInfo)) {
+                return mergedUserInfo;
             }
         }
         return userInfo;

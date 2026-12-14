@@ -41,11 +41,30 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
     }
 
     @Override
+    protected String getHostWithoutBaseURL() {
+        final String hostStr = ForestVariable.getStringValue(host, request);
+        if (StringUtils.isNotEmpty(hostStr)) {
+            return hostStr;
+        }
+        checkAndRefreshURL();
+        return ForestVariable.getStringValue(renderedURL.host, request);
+    }
+
+    @Override
     public String getUserInfo() {
         if (StringUtils.isNotEmpty(userInfo)) {
             return userInfo;
-        } else if (address != null) {
-            return address.getUserInfo();
+        }
+        checkAndRefreshURL();
+        final String renderedUserInfo = renderedURL.getUserInfo();
+        if (StringUtils.isNotEmpty(renderedUserInfo)) {
+            return renderedUserInfo;
+        }
+        if (address != null) {
+            final String addressUserInfo = address.getUserInfo();
+            if (StringUtils.isNotEmpty(addressUserInfo)) {
+                return addressUserInfo;
+            }
         }
         if (baseURL != null) {
             final String baseUserInfo = baseURL.getUserInfo();
@@ -53,8 +72,19 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
                 return baseUserInfo;
             }
         }
-        checkAndRefreshURL();
-        return renderedURL.getUserInfo();
+        if (baseAddress != null && !isBaseAddressOverridden()) {
+            final String baseAddressUserInfo = baseAddress.getUserInfo();
+            if (StringUtils.isNotEmpty(baseAddressUserInfo)) {
+                return baseAddressUserInfo;
+            }
+        }
+        if (mergedURL != null) {
+            final String mergedUserInfo = mergedURL.getUserInfo();
+            if (StringUtils.isNotEmpty(mergedUserInfo)) {
+                return mergedUserInfo;
+            }
+        }
+        return renderedUserInfo;
     }
 
     @Override
@@ -136,10 +166,16 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
                 return addressBasePath;
             }
         }
-        if (baseAddress != null) {
+        if (baseAddress != null && !isBaseAddressOverridden()) {
             final String baseAddressBasePath = baseAddress.getBasePath();
             if (StringUtils.isNotEmpty(baseAddressBasePath)) {
                 return baseAddressBasePath;
+            }
+        }
+        if (mergedURL != null) {
+            final String mergedBasePath = mergedURL.getBasePath();
+            if (StringUtils.isNotEmpty(mergedBasePath)) {
+                return mergedBasePath;
             }
         }
         return renderedBasePath;

@@ -237,5 +237,59 @@ public class TestAddressClient extends ForestClientTest {
         assertThat(fullUrlReq.getPort()).isEqualTo(80);
     }
 
+    @Address(basePath = "http://user:pass@localhost:{port}/aaa")
+    public interface InterfaceBasePathAndUserInfoClient {
+        @Get("/sub")
+        ForestRequest<String> relative();
+
+        @Get("/sub")
+        @Address(basePath = "/override")
+        ForestRequest<String> methodOverride();
+
+        @Get("http://example.com/full")
+        ForestRequest<String> fullUrl();
+    }
+
+    @BaseRequest(baseURL = "http://localhost/v1")
+    @Address(basePath = "http://127.0.0.1:8081/legacy")
+    public interface BaseUrlOverridesInterfaceBasePathClient {
+        @Get("/inherit")
+        ForestRequest<String> inheritBaseUrl();
+    }
+
+    @Test
+    public void testInterfaceAddressBasePathAndUserInfoAndFullUrlOverride() {
+        server.enqueue(new MockResponse().setBody(EXPECTED));
+        ForestConfiguration conf = ForestConfiguration.createConfiguration();
+        conf.setBackend(this.backend);
+        conf.setVariableValue("port", server.getPort());
+
+        InterfaceBasePathAndUserInfoClient client = conf.createInstance(InterfaceBasePathAndUserInfoClient.class);
+        ForestRequest<String> relReq = client.relative();
+        assertThat(relReq.basePath()).isEqualTo("/aaa");
+        assertThat(relReq.getUserInfo()).isEqualTo("user:pass");
+        assertThat(relReq.executeAsString()).isEqualTo(EXPECTED);
+        mockRequest(server).assertPathEquals("/aaa/sub");
+
+        ForestRequest<String> overrideReq = client.methodOverride();
+        assertThat(overrideReq.basePath()).isEqualTo("/override");
+
+        // 完整 URL 不应继承接口 @Address(basePath=...) 的路径前缀、用户信息或端口
+        ForestRequest<String> fullReq = client.fullUrl();
+        assertThat(fullReq.getHost()).isEqualTo("example.com");
+        assertThat(fullReq.getPort()).isEqualTo(80);
+        assertThat(fullReq.basePath()).isNull();
+        assertThat(fullReq.getUserInfo()).isNull();
+        assertThat(fullReq.urlString()).isEqualTo("http://example.com/full");
+
+        // @BaseRequest(baseURL) 优先级高于接口 @Address 时，接口 @Address 的 basePath 不应混入
+        BaseUrlOverridesInterfaceBasePathClient baseUrlClient =
+                conf.createInstance(BaseUrlOverridesInterfaceBasePathClient.class);
+        ForestRequest<String> inheritReq = baseUrlClient.inheritBaseUrl();
+        assertThat(inheritReq.getHost()).isEqualTo("localhost");
+        assertThat(inheritReq.basePath()).isNull();
+        assertThat(inheritReq.urlString()).isEqualTo("http://localhost/v1/inherit");
+    }
+
 
 }
