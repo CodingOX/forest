@@ -6,6 +6,7 @@ import com.dtflys.forest.annotation.SSEEventMessage;
 import com.dtflys.forest.annotation.SSEIdMessage;
 import com.dtflys.forest.annotation.SSEMessage;
 import com.dtflys.forest.annotation.SSERetryMessage;
+import com.dtflys.forest.exceptions.ForestNetworkException;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.interceptor.Interceptor;
 import com.dtflys.forest.interceptor.SSEInterceptor;
@@ -1080,16 +1081,23 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
             return (R) this;
         }
         if (response.isError()) {
+            state = SSEState.CLOSED;
+            // request.execute(...) 内部已由 MethodLifeCycleHandler#handleError 触发过拦截器与 request.onError，
+            // 若调用方已注册 onError 回调则直接结束监听，避免重复回调或误入 doOnOpen 与流解析
+            if (request.getOnError() != null) {
+                return (R) this;
+            }
             final Throwable th = response.getException();
             if (th != null) {
-                final ForestRuntimeException ex = th instanceof ForestRuntimeException ?
-                        (ForestRuntimeException) th : new ForestRuntimeException(th);
-                if (request.getOnError() != null) {
-                    request.getOnError().onError(ex, request, response);
-                    return (R) this;
-                }
-                throw ex;
+                throw th instanceof ForestRuntimeException
+                        ? (ForestRuntimeException) th
+                        : new ForestRuntimeException(th);
             }
+            // HTTP 非 2xx（如 401/429/500）且未注册 onError 时，显式抛出 ForestNetworkException 避免静默吞错
+            final ForestNetworkException networkException =
+                    new ForestNetworkException("", response.getStatusCode(), response);
+            response.setException(networkException);
+            throw networkException;
         }
         state = SSEState.LISTENING;
         final EventSource openEventSource = new EventSource(null, this, "open", request, response);

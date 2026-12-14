@@ -1,6 +1,7 @@
 package com.dtflys.forest.test.http.sse;
 
 import com.dtflys.forest.config.ForestConfiguration;
+import com.dtflys.forest.exceptions.ForestNetworkException;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.http.ForestSSE;
 import com.dtflys.forest.sse.SSELinesMode;
@@ -147,34 +148,70 @@ public class TestSSEProtocolEdgeCases extends ForestClientTest {
                 .setHeader("Content-Type", "application/json; charset=UTF-8")
                 .setBody(rateLimitJson));
 
+        AtomicInteger onErrorCalls = new AtomicInteger(0);
+        AtomicBoolean opened = new AtomicBoolean(false);
+        AtomicBoolean closed = new AtomicBoolean(false);
+        AtomicInteger dataCalls = new AtomicInteger(0);
         AtomicInteger errorStatus = new AtomicInteger(-1);
         AtomicReference<String> errorBody = new AtomicReference<>();
 
         configuration.get("http://localhost:{}/sse/rate-limit", server.getPort())
                 .onError((ex, req, res) -> {
+                    onErrorCalls.incrementAndGet();
                     errorStatus.set(res.getStatusCode());
                     // SSE 响应默认按流模式打开，getContent() 仅返回流占位描述，需用 readAsString() 读取错误体
                     errorBody.set(res.readAsString());
                 })
                 .sse()
+                .setOnOpen(event -> opened.set(true))
+                .setOnClose(event -> closed.set(true))
+                .addOnData((event, name, value) -> dataCalls.incrementAndGet())
                 .listen(SSELinesMode.SINGLE_LINE);
 
+        // #10：非 2xx 且注册 onError 时，应精确触发 1 次 onError，且不再进入 onOpen / onClose / 流解析
+        assertThat(onErrorCalls.get()).isEqualTo(1);
         assertThat(errorStatus.get()).isEqualTo(429);
         assertThat(errorBody.get()).isEqualTo(rateLimitJson);
+        assertThat(opened.get()).isFalse();
+        assertThat(closed.get()).isFalse();
+        assertThat(dataCalls.get()).isEqualTo(0);
+
+        // #10：非 2xx 且未注册 onError 时，应直接抛出 ForestNetworkException（携带状态码）且不触发 onOpen
+        server.enqueue(new MockResponse()
+                .setResponseCode(401)
+                .setHeader("Content-Type", "application/json; charset=UTF-8")
+                .setBody("{\"error\":\"unauthorized\"}"));
+        AtomicBoolean unauthOpened = new AtomicBoolean(false);
+
+        assertThatThrownBy(() -> configuration.get("http://localhost:{}/sse/unauth", server.getPort())
+                .sse()
+                .setOnOpen(event -> unauthOpened.set(true))
+                .listen(SSELinesMode.SINGLE_LINE))
+                .isInstanceOf(ForestNetworkException.class)
+                .satisfies(ex -> assertThat(((ForestNetworkException) ex).getStatusCode()).isEqualTo(401));
+        assertThat(unauthOpened.get()).isFalse();
 
         // 获取一个刚释放的本地端口模拟 Connection refused：毫秒级稳定触发连接层失败
         int closedPort;
         try (ServerSocket socket = new ServerSocket(0)) {
             closedPort = socket.getLocalPort();
         }
+        AtomicInteger connectErrorCalls = new AtomicInteger(0);
         AtomicReference<Throwable> connectError = new AtomicReference<>();
+        AtomicBoolean refusedOpened = new AtomicBoolean(false);
         configuration.get("http://127.0.0.1:{}/sse/refused", closedPort)
                 .connectTimeout(500)
                 .maxRetryCount(0)
-                .onError((ex, req, res) -> connectError.set(ex))
+                .onError((ex, req, res) -> {
+                    connectErrorCalls.incrementAndGet();
+                    connectError.set(ex);
+                })
                 .sse()
+                .setOnOpen(event -> refusedOpened.set(true))
                 .listen(SSELinesMode.SINGLE_LINE);
+        assertThat(connectErrorCalls.get()).isEqualTo(1);
         assertThat(connectError.get()).isNotNull();
+        assertThat(refusedOpened.get()).isFalse();
 
         // 连接层失败且未注册 onError 时，应直接向上抛出 ForestRuntimeException
         assertThatThrownBy(() -> configuration.get("http://127.0.0.1:{}/sse/refused", closedPort)
