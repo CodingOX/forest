@@ -80,7 +80,7 @@ public class DefaultBinaryConverter implements ForestConverter<Object>, ForestEn
                 if (byte[].class.isAssignableFrom(targetType)) {
                     return (T) FileUtils.readFileToByteArray(file);
                 }
-                final String str = FileUtils.readFileToString(file);
+                final String str = FileUtils.readFileToString(file, charset != null ? charset : StandardCharsets.UTF_8);
                 if (String.class.isAssignableFrom(targetType)) {
                     return (T) str;
                 }
@@ -120,13 +120,13 @@ public class DefaultBinaryConverter implements ForestConverter<Object>, ForestEn
 
     @Override
     public <T> T convertToJavaObject(final byte[] source, final Class<T> targetType, final Charset charset) {
-        return convertToJavaObject((Object) source, targetType, StandardCharsets.UTF_8);
+        return convertToJavaObject((Object) source, targetType, charset);
     }
 
     @Override
     public <T> T convertToJavaObject(final byte[] source, final Type targetType, final Charset charset) {
         final Class clazz = ReflectUtils.toClass(targetType);
-        return (T) convertToJavaObject((Object) source, clazz, StandardCharsets.UTF_8);
+        return (T) convertToJavaObject((Object) source, clazz, charset);
     }
 
     @Override

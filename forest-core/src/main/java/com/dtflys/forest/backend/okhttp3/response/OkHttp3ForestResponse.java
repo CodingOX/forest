@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.SocketTimeoutException;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -157,9 +158,8 @@ public class OkHttp3ForestResponse extends ForestResponse {
         if (body != null) {
             MediaType mediaType = body.contentType();
             if (mediaType != null) {
-                String type = mediaType.type();
-                String subType = mediaType.subtype();
-                this.contentType = new ContentType(type, subType);
+                // 使用完整的 mediaType 字符串构造 ContentType，保留 boundary 等响应参数（与 HttpClient 后端对齐）
+                this.contentType = new ContentType(mediaType.toString(), StandardCharsets.UTF_8);
                 Charset charset = mediaType.charset();
                 if (charset != null) {
                     this.charset = charset.name();

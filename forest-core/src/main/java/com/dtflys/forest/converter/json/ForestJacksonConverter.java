@@ -53,11 +53,13 @@ import com.fasterxml.jackson.databind.ser.SerializerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Type;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.HashMap;
@@ -149,7 +151,9 @@ public class ForestJacksonConverter implements ForestJsonConverter {
     @Override
     public <T> T convertToJavaObject(InputStream source, Class<T> targetType, Charset charset) {
         try {
-            return getMapper().readValue(source, getMapper().getTypeFactory().constructType(targetType));
+            // 按调用方指定字符集解码输入流，兼容 GBK 等非 UTF-8 编码的 JSON 响应
+            final Charset effectiveCharset = charset != null ? charset : StandardCharsets.UTF_8;
+            return getMapper().readValue(new InputStreamReader(source, effectiveCharset), getMapper().getTypeFactory().constructType(targetType));
         } catch (IOException e) {
             throw new ForestConvertException(this, e);
         }
@@ -159,7 +163,8 @@ public class ForestJacksonConverter implements ForestJsonConverter {
     @Override
     public <T> T convertToJavaObject(InputStream source, Type targetType, Charset charset) {
         try {
-            return getMapper().readValue(source, getMapper().getTypeFactory().constructType(targetType));
+            final Charset effectiveCharset = charset != null ? charset : StandardCharsets.UTF_8;
+            return getMapper().readValue(new InputStreamReader(source, effectiveCharset), getMapper().getTypeFactory().constructType(targetType));
         } catch (IOException e) {
             throw new ForestConvertException(this, e);
         }

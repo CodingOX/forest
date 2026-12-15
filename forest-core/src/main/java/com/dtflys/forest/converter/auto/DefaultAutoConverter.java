@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Type;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 
 public class DefaultAutoConverter implements ForestConverter<Object> {
 
@@ -36,7 +37,14 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
     }
 
     private <T> T tryConvert(final InputStream source, final Type targetType, final ForestDataType dataType) {
+        return tryConvert(source, targetType, dataType, null);
+    }
+
+    private <T> T tryConvert(final InputStream source, final Type targetType, final ForestDataType dataType, final Charset charset) {
         ForestConverter converter = configuration.getConverterMap().get(dataType);
+        if (charset != null) {
+            return (T) converter.convertToJavaObject(source, targetType, charset);
+        }
         return (T) converter.convertToJavaObject(source, targetType);
     }
 
@@ -53,6 +61,13 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
 
     @Override
     public <T> T convertToJavaObject(final Object source, final Type targetType) {
+        return convertToJavaObject(source, targetType, null);
+    }
+
+    /**
+     * 按显式字符集执行自动类型转换，避免依赖平台默认编码（如 Windows GBK）导致中文乱码
+     */
+    public <T> T convertToJavaObject(final Object source, final Type targetType, final Charset charset) {
         if (source == null) {
             return null;
         }
@@ -78,12 +93,12 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
                     final AutoConverterSourceInputStream autoConverterSourceInputStream = new AutoConverterSourceInputStream((byte) ch, in);
                     T result = null;
                     if (ch == '{' || ch == '[') {
-                        result = tryConvert(autoConverterSourceInputStream, targetType, ForestDataType.JSON);
+                        result = tryConvert(autoConverterSourceInputStream, targetType, ForestDataType.JSON, charset);
                     } else if (ch == '<') {
-                        result = tryConvert(autoConverterSourceInputStream, targetType, ForestDataType.XML);
+                        result = tryConvert(autoConverterSourceInputStream, targetType, ForestDataType.XML, charset);
                     } else if (Character.isDigit(ch)) {
                         try {
-                            result = tryConvert(autoConverterSourceInputStream, targetType, ForestDataType.JSON);
+                            result = tryConvert(autoConverterSourceInputStream, targetType, ForestDataType.JSON, charset);
                         } catch (Throwable th) {
                             result = tryConvert(src, targetType, ForestDataType.TEXT);
                         }
@@ -113,7 +128,7 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
                     throw new ForestRuntimeException(e);
                 }
             }
-            src = readAsString(src);
+            src = readAsString(src, charset);
         }
         T result = null;
         final Class clazz = ReflectUtils.toClass(targetType);
@@ -168,12 +183,12 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
 
     @Override
     public <T> T convertToJavaObject(byte[] source, Class<T> targetType, Charset charset) {
-        return convertToJavaObject((Object) source, targetType);
+        return convertToJavaObject((Object) source, targetType, charset);
     }
 
     @Override
     public <T> T convertToJavaObject(byte[] source, Type targetType, Charset charset) {
-        return convertToJavaObject((Object) source, targetType);
+        return convertToJavaObject((Object) source, targetType, charset);
     }
 
 
@@ -203,38 +218,44 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
 
 
     public String readAsString(final Object source) {
+        return readAsString(source, null);
+    }
+
+    public String readAsString(final Object source, final Charset charset) {
         if (source instanceof byte[]) {
-            return bytesToString((byte[]) source);
+            return bytesToString((byte[]) source, charset);
         }
         if (source instanceof InputStream) {
-            return inputStreamToString((InputStream) source);
+            return inputStreamToString((InputStream) source, charset);
         }
         if (source instanceof File) {
-            return fileToString((File) source);
+            return fileToString((File) source, charset);
         }
         throw new ForestRuntimeException("[Forest] cannot read as string from instance of class '" + source.getClass().getName() + "'");
     }
 
-    private String bytesToString(byte[] bytes) {
-        try {
-            final ByteArrayInputStream byteArrayInputStream = new ByteArrayInputStream(bytes);
-            return IOUtils.toString(byteArrayInputStream);
-        } catch (IOException e) {
-            throw new ForestRuntimeException(e);
-        }
+    private String bytesToString(byte[] bytes, Charset charset) {
+        final Charset effectiveCharset = charset != null ? charset : StandardCharsets.UTF_8;
+        return new String(bytes, effectiveCharset);
     }
 
-    private String inputStreamToString(InputStream inputStream) {
+    private String inputStreamToString(InputStream inputStream, Charset charset) {
         try {
-            return IOUtils.toString(inputStream);
+            final Charset effectiveCharset = charset != null ? charset : StandardCharsets.UTF_8;
+            return IOUtils.toString(inputStream, effectiveCharset);
         } catch (IOException e) {
             throw new ForestRuntimeException(e);
         }
     }
 
     public String fileToString(File file) {
+        return fileToString(file, null);
+    }
+
+    public String fileToString(File file, Charset charset) {
         try {
-            return FileUtils.readFileToString(file);
+            final Charset effectiveCharset = charset != null ? charset : StandardCharsets.UTF_8;
+            return FileUtils.readFileToString(file, effectiveCharset);
         } catch (IOException e) {
             throw new ForestRuntimeException(e);
         }
