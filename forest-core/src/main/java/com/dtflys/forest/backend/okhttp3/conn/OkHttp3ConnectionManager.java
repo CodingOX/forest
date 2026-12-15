@@ -277,7 +277,8 @@ public class OkHttp3ConnectionManager implements ForestConnectionManager {
     public OkHttpClient getClient(ForestRequest request, LifeCycleHandler lifeCycleHandler) {
         final ForestConfiguration configuration = request.getConfiguration();
         final String key = "ok;" + request.clientKey();
-        final boolean canCacheClient = request.cacheBackendClient() && !request.isDownloadFile();
+        // 携带 onProgress 回调时会注册捕获当前 request/lifeCycleHandler 的网络拦截器，不可复用到客户端缓存
+        final boolean canCacheClient = request.cacheBackendClient() && !request.isDownloadFile() && request.getOnProgress() == null;
         if (canCacheClient) {
             final OkHttpClient cachedClient = configuration.getBackendClient(key);
             if (cachedClient != null) {

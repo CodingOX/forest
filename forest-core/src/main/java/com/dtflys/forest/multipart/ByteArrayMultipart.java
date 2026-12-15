@@ -47,6 +47,11 @@ public class ByteArrayMultipart extends ForestMultipart<byte[], ByteArrayMultipa
     }
 
     @Override
+    public boolean isRepeatable() {
+        return true;
+    }
+
+    @Override
     public File getFile() {
         return null;
     }

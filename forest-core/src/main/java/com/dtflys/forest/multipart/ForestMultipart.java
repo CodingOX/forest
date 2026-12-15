@@ -62,6 +62,17 @@ public abstract class ForestMultipart<T, SELF extends ForestMultipart<T, SELF>> 
 
     public abstract boolean isFile();
 
+    /**
+     * 当前 Multipart 数据源是否支持重复读取（重试安全）。
+     * <p>默认仅本地文件型 Multipart 可重放，内存字节数组等可重放实现可重写返回 {@code true}；
+     * 一次性输入流返回 {@code false}，供重试护栏防止重复消费已关闭流。
+     *
+     * @return {@code true} 表示可重复读取
+     */
+    public boolean isRepeatable() {
+        return isFile();
+    }
+
     public abstract File getFile();
 
     public byte[] getBytes() {

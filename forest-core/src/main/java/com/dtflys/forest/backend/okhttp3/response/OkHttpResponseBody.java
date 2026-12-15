@@ -45,6 +45,10 @@ public class OkHttpResponseBody extends ResponseBody {
 
     @Override
     public BufferedSource source() {
+        // 非下载上传请求已由请求体上报上传进度，响应侧直接透传原始流，防止空 200 响应追加 0/0 覆盖上传完成态
+        if (request != null && request.isUploadProgressEnabled() && !request.isDownloadFile()) {
+            return responseBody.source();
+        }
         if (bufferedSource == null) {
             bufferedSource = Okio.buffer(source(responseBody.source()));
         }

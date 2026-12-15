@@ -55,6 +55,10 @@ public class HttpclientEntity implements HttpEntity {
 
     @Override
     public InputStream getContent() throws IOException, UnsupportedOperationException {
+        // 非下载上传请求已由请求体上报上传进度，响应侧直接透传原始流，防止空 200 响应追加 0/0 覆盖上传完成态
+        if (request != null && request.isUploadProgressEnabled() && !request.isDownloadFile()) {
+            return entity.getContent();
+        }
         final long totalLength = getContentLength();
         // Apache HttpClient 对 Content-Length: 0 的 EmptyInputStream 返回 isStreaming() == false，需一并纳入零字节完成进度通知
         if (isStreaming() || totalLength == 0L) {

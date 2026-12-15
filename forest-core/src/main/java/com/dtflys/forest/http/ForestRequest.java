@@ -408,6 +408,16 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
     private boolean isDownloadFile = false;
 
     /**
+     * 本次执行是否已附加上传进度包装体（用于隔离非下载上传请求的响应侧进度回调，防空 200 覆盖上传完成态）
+     */
+    private boolean uploadProgressEnabled = false;
+
+    /**
+     * 本次执行是否已开始消费不可重放的一次性流请求体（防止重试链路二次发送已耗尽的 InputStream）
+     */
+    private boolean oneShotBodyConsumed = false;
+
+    /**
      * 上传/下载进度监听的步长
      * <p>每上传/下载一定的比特数，执行一次监听回调函数
      */
@@ -1611,6 +1621,57 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
     }
 
     /**
+     * 获取本次请求是否已启用上传进度上报
+     */
+    public boolean isUploadProgressEnabled() {
+        return uploadProgressEnabled;
+    }
+
+    /**
+     * 设置本次请求是否已启用上传进度上报
+     */
+    public void setUploadProgressEnabled(boolean uploadProgressEnabled) {
+        this.uploadProgressEnabled = uploadProgressEnabled;
+    }
+
+    /**
+     * 获取本次请求是否已消费一次性流请求体
+     */
+    public boolean isOneShotBodyConsumed() {
+        return oneShotBodyConsumed;
+    }
+
+    /**
+     * 标记本次请求已开始消费一次性流请求体
+     */
+    public void setOneShotBodyConsumed(boolean oneShotBodyConsumed) {
+        this.oneShotBodyConsumed = oneShotBodyConsumed;
+    }
+
+    /**
+     * 判断 boundary 是否包含 RFC 7230 token 以外字符（如 '='、空格、';'），序列化到 Header 时需用双引号包裹
+     */
+    private static boolean needsBoundaryQuoting(final String boundary) {
+        for (int i = 0, len = boundary.length(); i < len; i++) {
+            final char c = boundary.charAt(i);
+            final boolean isTokenChar = (c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')
+                    || c == '!' || c == '#' || c == '$' || c == '%' || c == '&'
+                    || c == '\'' || c == '*' || c == '+' || c == '-' || c == '.'
+                    || c == '^' || c == '_' || c == '`' || c == '|' || c == '~';
+            if (!isTokenChar) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String formatBoundaryHeaderValue(final String boundary) {
+        return needsBoundaryQuoting(boundary) ? "\"" + boundary + "\"" : boundary;
+    }
+
+    /**
      * 获取 Content-Type 请求头的 boundary 字符串
      * <p>
      * 如果 Content-Type 请求中没有 boundary 字符串,
@@ -1627,14 +1688,19 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
         if (group.length > 1) {
             for (int i = 1; i < group.length; i++) {
                 String subContentType = group[i];
-                String[] nvPair = subContentType.split("=");
+                String[] nvPair = subContentType.split("=", 2);
                 if (nvPair.length > 1) {
                     String name = nvPair[0].trim();
                     String value = nvPair[1].trim();
                     if ("boundary".equalsIgnoreCase(name)) {
+                        // 按 RFC 2046 剥离首尾成对双引号，返回真实分隔符值
+                        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                            value = value.substring(1, value.length() - 1);
+                        }
                         if (StringUtils.isBlank(value)) {
-                            setBoundary(StringUtils.generateBoundary());
-                            return getBoundary();
+                            String generated = StringUtils.generateBoundary();
+                            setBoundary(generated);
+                            return generated;
                         }
                         return value;
                     }
@@ -1656,13 +1722,21 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
             throw new ForestRuntimeException(
                     "boundary cannot be add to request, due to the header 'Content-Type' is empty");
         }
+        if (StringUtils.isBlank(boundary)
+                || boundary.indexOf('\r') >= 0
+                || boundary.indexOf('\n') >= 0
+                || boundary.indexOf('"') >= 0) {
+            throw new ForestRuntimeException(
+                    "invalid multipart boundary value: must be non-blank and must not contain CR/LF or quotes");
+        }
+        final String formattedBoundary = formatBoundaryHeaderValue(boundary);
         String[] group = contentType.split(";");
         int idx = -1;
         String boundaryName = "boundary";
         if (group.length > 1) {
             for (int i = 1; i < group.length; i++) {
                 String subContentType = group[i];
-                String[] nvPair = subContentType.split("=");
+                String[] nvPair = subContentType.split("=", 2);
                 if (nvPair.length > 1) {
                     String name = nvPair[0].trim();
                     if ("boundary".equalsIgnoreCase(name)) {
@@ -1677,17 +1751,29 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
                 for (int i = 1; i < group.length; i++) {
                     builder.append(";");
                     if (i == idx) {
-                        builder.append(boundaryName)
+                        builder.append(" ")
+                                .append(boundaryName)
                                 .append("=")
-                                .append(boundary);
+                                .append(formattedBoundary);
                     } else {
                         builder.append(group[i]);
                     }
                 }
                 this.setContentType(builder.toString());
+            } else {
+                // Content-Type 已含 charset 等参数但缺 boundary 时，清理尾部多余分号后追加 boundary
+                String base = contentType.trim();
+                while (base.endsWith(";")) {
+                    base = base.substring(0, base.length() - 1).trim();
+                }
+                this.setContentType(base + "; boundary=" + formattedBoundary);
             }
         } else {
-            this.setContentType(contentType + ";boundary=" + boundary);
+            String base = contentType.trim();
+            while (base.endsWith(";")) {
+                base = base.substring(0, base.length() - 1).trim();
+            }
+            this.setContentType(base + "; boundary=" + formattedBoundary);
         }
         return this;
     }
@@ -2695,16 +2781,9 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
     public ContentType mineContentType() {
         String contentType = getContentType();
 
-        if (StringUtils.isEmpty(contentType)) {
+        // 保留未设置 Content-Type 时的默认表单推导，防止构造空 ContentType 引发下游异常
+        if (StringUtils.isBlank(contentType)) {
             contentType = ContentType.APPLICATION_X_WWW_FORM_URLENCODED;
-        }
-
-        String[] typeGroup = contentType.split(";[ \t]*charset=");
-        String mineType = typeGroup[0];
-        boolean hasDefinedCharset = typeGroup.length > 1;
-
-        if (StringUtils.isEmpty(mineType)) {
-            mineType = ContentType.APPLICATION_X_WWW_FORM_URLENCODED;
         }
 
         Charset mineCharset = null;
@@ -2717,9 +2796,14 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
         } else {
             mineCharset = Charset.forName(strCharset);
         }
-        ContentType mineContentType = new ContentType(mineType, mineCharset);
-        if (hasDefinedCharset) {
-            mineContentType.definedCharsetName(typeGroup[1]);
+        // 直接交由 ContentType 按 ';' 完整拆解全部参数（含 charset 后置自定义参数、大小写与引号），不再用 fragile regex split
+        ContentType mineContentType = new ContentType(contentType, mineCharset);
+        if (mineContentType.isEmpty()) {
+            ContentType fallback = new ContentType(ContentType.APPLICATION_X_WWW_FORM_URLENCODED, mineContentType.getCharset());
+            if (mineContentType.isHasDefinedCharset()) {
+                fallback.definedCharsetName(mineContentType.getCharsetName());
+            }
+            return fallback;
         }
         return mineContentType;
     }
@@ -5545,6 +5629,13 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
         if (ex == null) {
             ex = new ForestRetryException(this, maxRetryCount, getCurrentRetryCount());
         }
+        // 不可重放的一次性流请求体一旦开始写入线缆即禁止重试，防止重发空/截断数据
+        if (oneShotBodyConsumed) {
+            if (ex.getCause() != null) {
+                throw ex.getCause();
+            }
+            return null;
+        }
         if (response == null || !retryEnabled) {
             throw ex.getCause();
         }
@@ -5623,6 +5714,8 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
         newRequest.autoCookieSaveAndLoadEnabled = this.autoCookieSaveAndLoadEnabled;
         newRequest.responseEncode = this.responseEncode;
         newRequest.isDownloadFile = this.isDownloadFile;
+        newRequest.uploadProgressEnabled = false;
+        newRequest.oneShotBodyConsumed = false;
         newRequest.proxy = this.proxy;
         newRequest.keyStore = this.keyStore;
         newRequest.async = this.async;
@@ -5662,6 +5755,8 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
      * @return 接受到请求响应后，其响应内容反序列化成对象的结果
      */
     public Object execute(HttpBackend backend, LifeCycleHandler lifeCycleHandler) {
+        // 每次新发起 execute() 复位一次性流消费标记（重试循环位于 executor 内部，不会误复位）
+        this.oneShotBodyConsumed = false;
         setLifeCycleHandler(lifeCycleHandler);
         processRedirectionRequest();
         // 执行 beforeExecute

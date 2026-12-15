@@ -26,6 +26,7 @@ import com.dtflys.forest.logging.ResponseLogMessage;
 import com.dtflys.forest.pool.FixedRequestPool;
 import com.dtflys.forest.reflection.MethodLifeCycleHandler;
 import com.dtflys.forest.utils.ForestCache;
+import com.dtflys.forest.utils.ForestDataType;
 import com.dtflys.forest.utils.GzipUtils;
 import com.dtflys.forest.utils.ReflectUtils;
 import com.dtflys.forest.utils.RequestNameValue;
@@ -200,12 +201,16 @@ public class OkHttp3Executor implements HttpExecutor {
     protected void prepareMethodAndBody(Request.Builder builder, final LifeCycleHandler lifeCycleHandler) {
         ForestRequestType type = request.getType() == null ? ForestRequestType.GET : request.getType();
         if (type.isNeedBody()) {
-            if (request.body().isEmpty()) {
+            final boolean isExplicitMultipart = request.bodyType() == ForestDataType.MULTIPART
+                    || request.mineContentType().isMultipart();
+            if (request.body().isEmpty() && !isExplicitMultipart) {
+                request.setUploadProgressEnabled(false);
                 builder.method(type.name(), EMPTY_REQUEST_BODY);
             } else {
                 BODY_BUILDER.buildBody(builder, request, lifeCycleHandler);
             }
         } else {
+            request.setUploadProgressEnabled(false);
             builder.method(type.getName(), null);
         }
     }
