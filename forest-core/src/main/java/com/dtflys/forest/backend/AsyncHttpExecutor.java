@@ -10,8 +10,10 @@ import com.dtflys.forest.http.ForestResponseFactory;
 import com.dtflys.forest.logging.MdcContextUtils;
 import com.dtflys.forest.reflection.MethodLifeCycleHandler;
 
+import java.util.Date;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -146,6 +148,24 @@ public class AsyncHttpExecutor<T> implements HttpExecutor {
         final ThreadPoolExecutor pool = AsyncThreadPools.getOrCreate(configuration);
         final AsyncTask<T> task = new AsyncTask<>(syncExecutor, lifeCycleHandler);
         final CompletableFuture<ForestResponse<T>> future = CompletableFuture.supplyAsync(task, pool);
+        future.exceptionally(ex -> {
+            // 仅在底层同步执行尚未进入 handleSyncWithException（response 为空）时兜底转交，避免线程池异常静默丢失或重复触发 onError
+            if (lifeCycleHandler instanceof MethodLifeCycleHandler
+                    && ((MethodLifeCycleHandler<?>) lifeCycleHandler).getResponse() != null) {
+                return null;
+            }
+            final Throwable cause = ex instanceof CompletionException && ex.getCause() != null
+                    ? ex.getCause() : ex;
+            final Map<String, String> previousMdc = MdcContextUtils.apply(task.mdcContext);
+            try {
+                final ForestResponse<T> errorResponse = syncExecutor.getResponseFactory()
+                        .createResponse(getRequest(), null, lifeCycleHandler, cause, new Date());
+                lifeCycleHandler.handleSyncWithException(getRequest(), errorResponse, cause);
+            } finally {
+                MdcContextUtils.restore(previousMdc);
+            }
+            return null;
+        });
         final ForestFuture<T> forestFuture = new ForestFuture<>(getRequest(), future);
         responseHandler.handleFuture(getRequest(), forestFuture);
     }

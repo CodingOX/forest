@@ -23,11 +23,17 @@ public class BaseLogEnabledLifeCycle implements BaseAnnotationLifeCycle<LogEnabl
                 });
         final boolean logEnabled = annotation.value();
         final boolean logRequest = annotation.logRequest();
+        final boolean logRequestHeaders = annotation.logRequestHeaders();
+        final boolean logRequestBody = annotation.logRequestBody();
         final boolean logResponseStatus = annotation.logResponseStatus();
+        final boolean logResponseHeaders = annotation.logResponseHeaders();
         final boolean logResponseContent = annotation.logResponseContent();
         logConfiguration.setLogEnabled(logEnabled);
         logConfiguration.setLogRequest(logRequest);
+        logConfiguration.setLogRequestHeaders(logRequestHeaders);
+        logConfiguration.setLogRequestBody(logRequestBody);
         logConfiguration.setLogResponseStatus(logResponseStatus);
+        logConfiguration.setLogResponseHeaders(logResponseHeaders);
         logConfiguration.setLogResponseContent(logResponseContent);
     }
 

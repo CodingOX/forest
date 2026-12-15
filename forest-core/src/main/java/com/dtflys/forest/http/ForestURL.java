@@ -330,11 +330,11 @@ public class ForestURL implements MappingListener {
 
     private void refreshSSL() {
         final String schemeStr = ForestVariable.getStringValue(scheme, request);
-        this.ssl = "https".equals(schemeStr);
+        this.ssl = "https".equalsIgnoreCase(schemeStr);
     }
 
     private void refreshSSL(final String schemeStr) {
-        this.ssl = "https".equals(schemeStr);
+        this.ssl = "https".equalsIgnoreCase(schemeStr);
     }
 
     protected String normalizeScheme(final String scheme) {
@@ -348,7 +348,11 @@ public class ForestURL implements MappingListener {
         if (StringUtils.isBlank(scheme)) {
             return this;
         }
-        this.scheme = ForestVariable.create(scheme.trim());
+        final String trimmed = scheme.trim();
+        this.scheme = ForestVariable.create(trimmed);
+        // 同步刷新 SSL 标记与 URL 缓存，避免 https 协议下默认端口仍按 http 退回 80
+        refreshSSL(trimmed);
+        needUrlRegenerate();
         return this;
     }
 
@@ -802,7 +806,7 @@ public class ForestURL implements MappingListener {
 
     public boolean isSSL() {
         final String scheme = getScheme();
-        return "https".equals(scheme);
+        return "https".equalsIgnoreCase(scheme);
     }
 
     public String toURLString() {
@@ -891,6 +895,7 @@ public class ForestURL implements MappingListener {
         if (forced && address != null) {
             if (StringUtils.isNotEmpty(address.getScheme())) {
                 this.scheme = ForestVariable.create(address.getScheme());
+                refreshSSL(address.getScheme());
             }
             if (StringUtils.isNotEmpty(address.getHost())) {
                 this.host = ForestVariable.create(address.getHost());

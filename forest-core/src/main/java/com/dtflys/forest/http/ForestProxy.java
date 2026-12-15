@@ -102,11 +102,24 @@ public class ForestProxy implements HasURL, HasHeaders {
 
     public String cacheKey() {
         final StringBuilder builder = new StringBuilder(",-x=");
+        // 将代理类型、鉴权凭据与字符集纳入缓存 Key，防止同 host:port 不同代理/账号串用缓存客户端
+        if (type != null) {
+            builder.append(type.name()).append("://");
+        }
+        if (StringUtils.isNotEmpty(username) || StringUtils.isNotEmpty(password)) {
+            builder.append(username != null ? username : "")
+                    .append(":")
+                    .append(password != null ? password : "")
+                    .append("@");
+        }
         if (StringUtils.isNotEmpty(host)) {
             builder.append(host);
         }
         builder.append(":");
         builder.append(port);
+        if (StringUtils.isNotEmpty(charset)) {
+            builder.append(";cs=").append(charset);
+        }
         if (!headers.isEmpty()) {
             builder.append(":");
             for (Map.Entry<String, String> entry : headers.entrySet()) {

@@ -224,7 +224,8 @@ public class URLEncoder {
     }
 
     private boolean isHexCharacter(final char ch) {
-        if (Character.isDigit(ch)) {
+        // 仅允许 ASCII 数字 0-9，避免全角数字/阿拉伯数字被误判为合法 %XX 百分号转义序列
+        if (ch >= '0' && ch <= '9') {
             return true;
         }
         switch (ch) {

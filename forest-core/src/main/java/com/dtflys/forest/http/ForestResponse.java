@@ -302,12 +302,20 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
     }
 
     /**
-     * 获取下载文件名
+     * 提取响应头 Content-Disposition 中未经清洗的原始文件名（未命中时回退请求文件名）。
+     * 供下载生命周期做严格路径穿越拦截校验使用。
      *
-     * @return 文件名
+     * @return 原始文件名
      */
-    @Override
-    public String getFilename() {
+    public String getRawFilename() {
+        final String dispositionFilename = extractDispositionFilename();
+        if (dispositionFilename != null) {
+            return dispositionFilename;
+        }
+        return request != null ? request.getFilename() : null;
+    }
+
+    private String extractDispositionFilename() {
         final ForestHeader header = getHeader("Content-Disposition");
         if (header != null) {
             final String dispositionValue = header.getValue();
@@ -330,7 +338,31 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
                 }
             }
         }
-        return request.getFilename();
+        return null;
+    }
+
+    /**
+     * 获取下载文件名（已剥离服务端可能返回的目录前缀与路径穿越片段，提供直接调用场景的纵深防御）
+     *
+     * @return 安全文件名
+     */
+    @Override
+    public String getFilename() {
+        String filename = extractDispositionFilename();
+        if (filename != null) {
+            if (filename.indexOf('\0') < 0) {
+                filename = filename.replace('\\', '/');
+                final int separatorIndex = filename.lastIndexOf('/');
+                if (separatorIndex >= 0) {
+                    filename = filename.substring(separatorIndex + 1);
+                }
+                filename = filename.trim();
+                if (!filename.isEmpty() && !".".equals(filename) && !"..".equals(filename)) {
+                    return filename;
+                }
+            }
+        }
+        return request != null ? request.getFilename() : null;
     }
 
     /**
