@@ -22,6 +22,11 @@ public class ForestSlf4jLogger implements ForestLogger {
         logger.info(content, args);
     }
 
+    @Override
+    public void warn(String content, Object ...args) {
+        logger.warn(content, args);
+    }
+
     /**
      * 输出ERROR级别内容到日志
      * @param content 日志内容

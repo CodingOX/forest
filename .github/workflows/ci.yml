@@ -69,5 +69,7 @@ jobs:
           mvn -B -ntp test -pl forest-jaxb,forest-jakarta-xml -DskipTests=false
           mvn -B -ntp test -pl forest-reactor -DskipTests=false -Dtest="MonoTest"
           # 依赖公网的历史用例已通过 @Category(OnlineTest.class) 自动排除
+          mvn -B -ntp test -pl forest-spring -DskipTests=false -Dtest="ClientFactoryBeanRoleTest"
+          mvn -B -ntp test -pl forest-test/forest-spring-boot-test -DskipTests=false
           mvn -B -ntp test -pl forest-test/forest-spring-boot3-test -DskipTests=false
           mvn -B -ntp test -pl forest-solon-plugin -DskipTests=false

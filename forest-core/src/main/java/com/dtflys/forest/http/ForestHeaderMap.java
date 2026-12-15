@@ -182,6 +182,7 @@ public class ForestHeaderMap implements Map<String, String>, Cloneable {
     @Override
     public void clear() {
         headers.clear();
+        cookieHeader = null;
     }
 
     @Override

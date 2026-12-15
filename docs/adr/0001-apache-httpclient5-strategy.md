@@ -42,7 +42,7 @@ v2.0.0 阶段优先落地零依赖、虚拟线程友好的 JDK 17/21 原生 `jav
 - **方案 B：v1.9.0 在 `forest-core` 内同时内置 HC4 与 HC5（否决）**
   - 会让 `forest-core` 同时传递引入 HC4、HC5、OkHttp 4 与 Kotlin stdlib 四套重依赖，显著扩大依赖树与冲突面；且与 v2.0.0 规划的 JDK 原生 `java.net.http.HttpClient`（Issue #8）定位高度重叠，维护三套内置后端投入产出比过低。
 - **方案 C：v1.9.0 保留 HC4 + 升级 OkHttp 4.12.1，v2.0.0 先做 SPI 解耦与 JDK 原生后端，HC5 按需拆独立模块（采纳）**
-  - v1.9.0 零破坏兼容，同时通过 OkHttp 4.12.1（修复历史 CVE 与 eMudhra 证书问题）满足现代 HTTP/2 与安全扫描要求。
+  - v1.9.0 对 Apache HttpClient 4 公开 API（`HttpClientProvider` / `@HttpClient`）保持 100% 向后兼容；同时将 OkHttp 后端基线抬升至 `4.x`（`4.12.1`，消除历史 CVE 与 eMudhra 证书问题）。**注意**：OkHttp 3.x（如 Spring Boot ≤ 2.6 默认管理的 `3.14.9`）不再受支持，使用 `okhttp3` 后端需 OkHttp 4.x+（Boot 2.7+），若无法升级可切换至 `httpclient` 后端。
   - 若纯 Java 业务希望完全零 Kotlin/Okio 依赖，可在排除 `com.squareup.okhttp3:okhttp` 后仅保留 `httpclient`（本次已同步清除 `HttpclientMultipartFileBody` 中残留的 `okio` 未使用引用）。
 
 ## 演进路线与下游影响
@@ -56,4 +56,4 @@ v2.0.0 阶段优先落地零依赖、虚拟线程友好的 JDK 17/21 原生 `jav
 ### v1.9.0 OkHttp 4.12.1 依赖边界说明
 
 - **纯 Java / Spring Boot 3.5 / Solon 3 下游**：直接依赖 `forest-core` 或对应 Starter 时，自动解析为 `okhttp:4.12.1` + `okio:3.6.0` + `kotlin-stdlib*:1.9.25`（若下游本身使用 Kotlin 2.x，下游自身声明优先级更高，可无缝覆盖）。
-- **Spring Boot 2.7 下游提示**：`forest-spring-boot-starter` 已在其自身 POM 的 `<dependencyManagement>` 中优先于 Boot 2.7 BOM 锁定了 `okhttp-bom:4.12.1`、`okio:3.6.0` 与 `kotlin-bom:1.9.25`；但若外部业务工程继承了 `spring-boot-starter-parent:2.7.x`，父 POM 的 `<okhttp.version>4.9.3</okhttp.version>` 与 `<kotlin.version>1.6.21</kotlin.version>` 仍会覆盖传递管理，建议在业务根 POM 中显式覆盖 `<okhttp.version>4.12.1</okhttp.version>` 与 `<kotlin.version>1.9.25</kotlin.version>`（`forest-core` 源码同时保持对 OkHttp 4.9.3–4.12.x 的二进制兼容）。
+- **Spring Boot 2.7 下游提示（Maven 3 依赖仲裁说明）**：Maven 3 **不会**将依赖包（`forest-spring-boot-starter`）自身的 `<dependencyManagement>` 传递给外部业务工程（其仅在构建 starter 自身时生效）。因此凡继承 `spring-boot-starter-parent:2.7.x` 或导入 `spring-boot-dependencies:2.7.x` BOM 的下游项目，默认仍会被 Boot 2.7 BOM 仲裁至 `okhttp:4.9.3`（传递引入含 CVE-2023-3635 的 `okio:2.8.0`）与 `kotlin-stdlib:1.6.21`（`forest-core` 源码保持对 OkHttp 4.9.3–4.12.x 的二进制兼容）。**强烈建议 Boot 2.7 下游在业务根 POM 中显式覆盖 `<okhttp.version>4.12.1</okhttp.version>`（及 `<kotlin.version>1.9.25</kotlin.version>`）**以自动引入无 CVE 的 `okio:3.6.0`；同时 `forest-core` 不直接声明 `okio` 依赖，以保证纯 Java 用户排除 `okhttp` 后零 `okio`/`kotlin` 残留。

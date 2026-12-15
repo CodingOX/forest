@@ -22,6 +22,15 @@ public class ForestJDKLogger implements ForestLogger {
     }
 
     @Override
+    public void warn(String content, Object... args) {
+        if (args == null || args.length == 0) {
+            logger.warning(content);
+        } else {
+            logger.warning(MessageFormat.format(content, args));
+        }
+    }
+
+    @Override
     public void error(String content, Object... args) {
         if (args == null || args.length == 0) {
             logger.severe(content);

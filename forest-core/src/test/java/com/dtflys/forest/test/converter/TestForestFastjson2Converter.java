@@ -374,5 +374,8 @@ public class TestForestFastjson2Converter extends JSONConverter {
         assertThat(pojo.privateCalls.get()).isEqualTo(0);
         assertThat(pojo.ignoredCalls.get()).isEqualTo(0);
         assertThat(pojo.excludedCalls.get()).isEqualTo(1);
+        // 公开与别名 Lazy 属性应在序列化与 Lazy 恢复两阶段被精确访问，不得遗漏或无限循环调用
+        assertThat(pojo.publicCalls.get()).isEqualTo(2);
+        assertThat(pojo.aliasedCalls.get()).isEqualTo(2);
     }
 }

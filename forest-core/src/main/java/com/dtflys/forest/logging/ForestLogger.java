@@ -58,6 +58,15 @@ public interface ForestLogger {
     void info(String content, Object ...args);
 
     /**
+     * 输出WARN级别内容到日志（提供默认实现以保持外部自定义 ForestLogger 二进制兼容）
+     * @param content 日志内容
+     * @param args 参数列表
+     */
+    default void warn(String content, Object ...args) {
+        info(content, args);
+    }
+
+    /**
      * 输出ERROR级别内容到日志
      * @param content 日志内容
      * @param args 参数列表

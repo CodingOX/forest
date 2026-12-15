@@ -72,16 +72,22 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
         if (StringUtils.isNotEmpty(userInfo)) {
             return userInfo;
         }
-        final ForestURL url = checkAndRefreshURL();
-        final String renderedUserInfo = url.getUserInfo();
-        if (StringUtils.isNotEmpty(renderedUserInfo)) {
-            return renderedUserInfo;
-        }
+        // 与 getHost() 保持相同优先级：方法级 address 优先于模板渲染出的 URL；
+        // 当 address 覆盖了 host 且自身未配置 userInfo 时，不再回退读取模板旧主机的凭据，防止跨主机凭据泄露
         if (address != null) {
             final String addressUserInfo = address.getUserInfo();
             if (StringUtils.isNotEmpty(addressUserInfo)) {
                 return addressUserInfo;
             }
+            if (StringUtils.isEmpty(ForestVariable.getStringValue(host, request))
+                    && StringUtils.isNotEmpty(address.getHost())) {
+                return null;
+            }
+        }
+        final ForestURL url = checkAndRefreshURL();
+        final String renderedUserInfo = url.getUserInfo();
+        if (StringUtils.isNotEmpty(renderedUserInfo)) {
+            return renderedUserInfo;
         }
         if (baseURL != null) {
             final String baseUserInfo = baseURL.getUserInfo();
@@ -111,30 +117,30 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
             return hostStr;
         }
         final ForestURL url = checkAndRefreshURL();
-        final String renderedHost = ForestVariable.getStringValue(url.host, request);
+        final String renderedHost = normalizeHost(ForestVariable.getStringValue(url.host, request));
         if (StringUtils.isNotEmpty(renderedHost)) {
             return renderedHost;
         }
         if (address != null) {
-            final String addressHost = address.getHost();
+            final String addressHost = normalizeHost(address.getHost());
             if (StringUtils.isNotEmpty(addressHost)) {
                 return addressHost;
             }
         }
         if (baseURL != null) {
-            final String baseHost = baseURL.getHost();
+            final String baseHost = normalizeHost(baseURL.getHost());
             if (StringUtils.isNotEmpty(baseHost)) {
                 return baseHost;
             }
         }
         if (baseAddress != null) {
-            final String baseAddressHost = baseAddress.getHost();
+            final String baseAddressHost = normalizeHost(baseAddress.getHost());
             if (StringUtils.isNotEmpty(baseAddressHost)) {
                 return baseAddressHost;
             }
         }
         if (mergedURL != null) {
-            final String mergedHost = mergedURL.getHost();
+            final String mergedHost = normalizeHost(mergedURL.getHost());
             if (StringUtils.isNotEmpty(mergedHost)) {
                 return mergedHost;
             }

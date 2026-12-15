@@ -85,9 +85,6 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
         if (partMediaType == null) {
             throw new ForestRuntimeException("[Forest] '" + contentType + "' is not a valid content type");
         }
-        if (partMediaType.charset() == null) {
-            partMediaType.charset(charset);
-        }
         final String paramValue = MappingTemplate.getParameterValue(jsonConverter, value);
         final RequestBody requestBody = RequestBody.create(paramValue != null ? paramValue : "", partMediaType);
         final MultipartBody.Part part = MultipartBody.Part.createFormData(name, null, requestBody);
@@ -170,9 +167,6 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
             }
         }
 
-        if (fileMediaType != null && fileMediaType.charset() == null) {
-            fileMediaType.charset(charset);
-        }
         if (multipart.isFile()) {
             requestBody = RequestBody.create(multipart.getFile(), fileMediaType);
         } else {

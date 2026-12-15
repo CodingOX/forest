@@ -14,6 +14,8 @@ public class ForestAndroidLogger implements ForestLogger {
 
     private final Method infoMethod;
 
+    private final Method warnMethod;
+
     private final Method errorMethod;
 
     public ForestAndroidLogger(Class<?> clazz) {
@@ -22,6 +24,7 @@ public class ForestAndroidLogger implements ForestLogger {
         try {
             androidLogClass = Class.forName("android.util.Log");
             infoMethod = androidLogClass.getMethod("i", String.class, String.class);
+            warnMethod = androidLogClass.getMethod("w", String.class, String.class);
             errorMethod = androidLogClass.getMethod("e", String.class, String.class);
         } catch (ClassNotFoundException | NoSuchMethodException e) {
             throw new ForestRuntimeException(e);
@@ -33,6 +36,16 @@ public class ForestAndroidLogger implements ForestLogger {
         try {
             final String str = StrFormatter.format(content, args);
             infoMethod.invoke(androidLogClass, clazz.getSimpleName(), str);
+        } catch (IllegalAccessException | InvocationTargetException e) {
+            throw new ForestRuntimeException(e);
+        }
+    }
+
+    @Override
+    public void warn(String content, Object... args) {
+        try {
+            final String str = StrFormatter.format(content, args);
+            warnMethod.invoke(androidLogClass, clazz.getSimpleName(), str);
         } catch (IllegalAccessException | InvocationTargetException e) {
             throw new ForestRuntimeException(e);
         }

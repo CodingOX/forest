@@ -235,11 +235,7 @@ public class MappingURLTemplate extends MappingTemplate {
                             }
                             continue;
                         }
-                        if (scheme == null && host == null
-                                && subBuilder.length() > 2
-                                && subBuilder.charAt(0) == '['
-                                && subBuilder.charAt(subBuilder.length() - 1) == ']'
-                                && URLUtils.isValidIPv6Address(subBuilder.toString())) {
+                        if (scheme == null && host == null && isBracketedIPv6(subBuilder)) {
                             // 无协议的 IPv6 带端口形式（如 [::1]:8080/path）
                             host = subBuilder.toString();
                             subBuilder = new StringBuilder();
@@ -287,19 +283,34 @@ public class MappingURLTemplate extends MappingTemplate {
                         }
                         if (!renderedPath && nextIsPort && port == null) {
                             // 解析端口号
-                            port = Integer.parseInt(subBuilder.toString());
-                            subBuilder = new StringBuilder();
-                            nextIsPort = false;
-                            if (ch == '/') {
-                                pathCharIndex--;
-                                renderedPath = true;
+                            try {
+                                port = Integer.parseInt(subBuilder.toString());
+                                subBuilder = new StringBuilder();
+                                nextIsPort = false;
+                                if (ch == '/') {
+                                    pathCharIndex--;
+                                    renderedPath = true;
+                                }
+                            } catch (NumberFormatException e) {
+                                if (scheme == null) {
+                                    // 无协议且端口非法（如 [::1]:abc），与后续无协议路径回退保持一致，避免抛未捕获 NumberFormatException
+                                    final String fallback = (host != null ? host + ":" : "") + subBuilder + (ch == '/' ? "/" : "");
+                                    host = null;
+                                    nextIsPort = false;
+                                    subBuilder = new StringBuilder();
+                                    if (path == null) {
+                                        path = new StringBuilder(fallback);
+                                    } else {
+                                        path.append(fallback);
+                                    }
+                                    renderedPath = true;
+                                } else {
+                                    throw new ForestRuntimeException("URI '" + super.render(scope, args) + "' is invalid.", e);
+                                }
                             }
                         } else if ((scheme != null && host == null)
                                 || (scheme == null && host == null && !renderedPath && ch == '/'
-                                    && subBuilder.length() > 2
-                                    && subBuilder.charAt(0) == '['
-                                    && subBuilder.charAt(subBuilder.length() - 1) == ']'
-                                    && URLUtils.isValidIPv6Address(subBuilder.toString()))) {
+                                    && isBracketedIPv6(subBuilder))) {
                             // 解析地址部分（含无协议 IPv6 路径形式如 [::1]/path）
                             host = subBuilder.toString();
                             subBuilder = new StringBuilder();
@@ -347,6 +358,10 @@ public class MappingURLTemplate extends MappingTemplate {
                     }
                 }
             }
+        }
+        // 全部分片渲染完毕后，若仍存在未闭合的 IPv6 方括号主机（如 http://[::1:8080/x），显式报错拒绝
+        if (host != null && host.startsWith("[") && !host.endsWith("]")) {
+            throw new ForestRuntimeException("URI '" + super.render(scope, args) + "' is invalid.");
         }
         if (host == null && StringUtils.isEmpty(path) && StringUtils.isNotEmpty(urlBuilder)) {
             if (scheme == null) {
@@ -433,6 +448,14 @@ public class MappingURLTemplate extends MappingTemplate {
             listener.onChanged(this, url);
         }
         return url;
+    }
+
+    private static boolean isBracketedIPv6(CharSequence candidate) {
+        return candidate != null
+                && candidate.length() > 2
+                && candidate.charAt(0) == '['
+                && candidate.charAt(candidate.length() - 1) == ']'
+                && URLUtils.isValidIPv6Address(candidate.toString());
     }
 
     @Override

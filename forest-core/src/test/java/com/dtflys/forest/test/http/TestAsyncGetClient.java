@@ -143,7 +143,7 @@ public class TestAsyncGetClient extends ForestClientTest {
             success.set(false);
             latch.countDown();
         });
-        latch.await(2, TimeUnit.SECONDS);
+        assertTrue(latch.await(2, TimeUnit.SECONDS));
         assertThat(success.get()).isFalse();
     }
 
@@ -158,7 +158,7 @@ public class TestAsyncGetClient extends ForestClientTest {
             success.set(false);
             latch.countDown();
         });
-        latch.await(10, TimeUnit.SECONDS);
+        assertTrue(latch.await(10, TimeUnit.SECONDS));
         assertThat(success.get()).isFalse();
         BackOffRetryer retryer = retryerAtomicReference.get();
         Assertions.assertThat(retryer).isNotNull();
@@ -178,7 +178,7 @@ public class TestAsyncGetClient extends ForestClientTest {
             success.set(false);
             latch.countDown();
         });
-        latch.await(20, TimeUnit.SECONDS);
+        assertTrue(latch.await(20, TimeUnit.SECONDS));
         assertThat(success.get()).isFalse();
     }
 
@@ -196,7 +196,7 @@ public class TestAsyncGetClient extends ForestClientTest {
             retryerAtomicReference.set((BackOffRetryer) request.getRetryer());
             latch.countDown();
         });
-        latch.await(30, TimeUnit.SECONDS);
+        assertTrue(latch.await(30, TimeUnit.SECONDS));
         assertThat(success.get()).isFalse();
         BackOffRetryer retryer = retryerAtomicReference.get();
         Assertions.assertThat(retryer).isNotNull();
@@ -209,69 +209,90 @@ public class TestAsyncGetClient extends ForestClientTest {
 
     @Test
     public void testAsyncSimpleGetWithBodyDelay() throws InterruptedException {
-        server.enqueue(
+        CountDownLatch release = setGatedResponse(
                 new MockResponse()
                         .setBodyDelay(500, TimeUnit.MILLISECONDS)
                         .setBody(EXPECTED));
         CountDownLatch latch = new CountDownLatch(1);
         final AtomicBoolean success = new AtomicBoolean(false);
-        getClient.asyncSimpleGet(
-                (data, request, response) -> {
-                    assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
-                    log.info("data: " + data);
-                    success.set(true);
-                    assertEquals(EXPECTED, data);
-                    latch.countDown();
-                });
-        log.info("send async get request");
-        assertFalse(success.get());
-        latch.await(2, TimeUnit.SECONDS);
+        try {
+            getClient.asyncSimpleGet(
+                    (data, request, response) -> {
+                        try {
+                            assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
+                            log.info("data: " + data);
+                            assertEquals(EXPECTED, data);
+                            success.set(true);
+                        } finally {
+                            latch.countDown();
+                        }
+                    });
+            log.info("send async get request");
+            assertFalse(success.get());
+        } finally {
+            release.countDown();
+        }
+        assertTrue(latch.await(5, TimeUnit.SECONDS));
         assertTrue(success.get());
     }
 
 
     @Test
     public void testAsyncSimpleGetWithHeadersDelay() throws InterruptedException {
-        server.enqueue(
+        CountDownLatch release = setGatedResponse(
                 new MockResponse()
-                        .setBodyDelay(500, TimeUnit.MILLISECONDS)
+                        .setHeadersDelay(500, TimeUnit.MILLISECONDS)
                         .setBody(EXPECTED));
         CountDownLatch latch = new CountDownLatch(1);
         final AtomicBoolean success = new AtomicBoolean(false);
-        getClient.asyncSimpleGet(
-                (data, request, response) -> {
-                    log.info("data: " + data);
-                    assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
-                    success.set(true);
-                    assertEquals(EXPECTED, data);
-                    latch.countDown();
-                });
-        log.info("send async get request");
-        assertFalse(success.get());
-        latch.await(2, TimeUnit.SECONDS);
+        try {
+            getClient.asyncSimpleGet(
+                    (data, request, response) -> {
+                        try {
+                            log.info("data: " + data);
+                            assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
+                            assertEquals(EXPECTED, data);
+                            success.set(true);
+                        } finally {
+                            latch.countDown();
+                        }
+                    });
+            log.info("send async get request");
+            assertFalse(success.get());
+        } finally {
+            release.countDown();
+        }
+        assertTrue(latch.await(5, TimeUnit.SECONDS));
         assertTrue(success.get());
     }
 
     @Test
     public void testAsyncSimpleGetWithHeadersAndBodyDelay() throws InterruptedException {
-        server.enqueue(
+        CountDownLatch release = setGatedResponse(
                 new MockResponse()
                         .setHeadersDelay(500, TimeUnit.MILLISECONDS)
                         .setBodyDelay(500, TimeUnit.MILLISECONDS)
                         .setBody(EXPECTED));
         CountDownLatch latch = new CountDownLatch(1);
         final AtomicBoolean success = new AtomicBoolean(false);
-        getClient.asyncSimpleGet(
-                (data, request, response) -> {
-                    log.info("data: " + data);
-                    assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
-                    success.set(true);
-                    assertThat(response.getContent()).isEqualTo(EXPECTED);
-                    latch.countDown();
-                });
-        log.info("send async get request");
-        assertFalse(success.get());
-        latch.await(2, TimeUnit.SECONDS);
+        try {
+            getClient.asyncSimpleGet(
+                    (data, request, response) -> {
+                        try {
+                            log.info("data: " + data);
+                            assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
+                            assertThat(response.getContent()).isEqualTo(EXPECTED);
+                            success.set(true);
+                        } finally {
+                            latch.countDown();
+                        }
+                    });
+            log.info("send async get request");
+            assertFalse(success.get());
+        } finally {
+            release.countDown();
+        }
+        assertTrue(latch.await(5, TimeUnit.SECONDS));
         assertTrue(success.get());
     }
 

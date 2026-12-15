@@ -3,6 +3,7 @@ package com.dtflys.forest.test.http.address;
 import com.dtflys.forest.annotation.Address;
 import com.dtflys.forest.annotation.BaseRequest;
 import com.dtflys.forest.annotation.Get;
+import com.dtflys.forest.annotation.Var;
 import com.dtflys.forest.callback.AddressSource;
 import com.dtflys.forest.config.ForestConfiguration;
 import com.dtflys.forest.http.ForestAddress;
@@ -257,6 +258,16 @@ public class TestAddressClient extends ForestClientTest {
         ForestRequest<String> inheritBaseUrl();
     }
 
+    public interface DynamicUrlAddressUserInfoClient {
+        @Get("http://secret:pwd@other.example.com/{path}")
+        @Address(host = "localhost", port = "{port}")
+        ForestRequest<String> overriddenHostDropsTemplateUserInfo(@Var("path") String path, @Var("port") int port);
+
+        @Get("http://secret:pwd@other.example.com/{path}")
+        @Address(host = "localhost", port = "{port}", basePath = "http://addrUser:addrPass@localhost:{port}/v2")
+        ForestRequest<String> addressUserInfoTakesPrecedence(@Var("path") String path, @Var("port") int port);
+    }
+
     @Test
     public void testInterfaceAddressBasePathAndUserInfoAndFullUrlOverride() {
         server.enqueue(new MockResponse().setBody(EXPECTED));
@@ -289,6 +300,16 @@ public class TestAddressClient extends ForestClientTest {
         assertThat(inheritReq.getHost()).isEqualTo("localhost");
         assertThat(inheritReq.basePath()).isNull();
         assertThat(inheritReq.urlString()).isEqualTo("http://localhost/v1/inherit");
+
+        // DynamicURL 方法级 @Address 覆盖 host 时，userInfo 必须跟随 @Address 来源，不得将模板旧主机的凭据泄露给新主机
+        DynamicUrlAddressUserInfoClient dynClient = conf.createInstance(DynamicUrlAddressUserInfoClient.class);
+        ForestRequest<String> dropCredReq = dynClient.overriddenHostDropsTemplateUserInfo("ping", server.getPort());
+        assertThat(dropCredReq.getHost()).isEqualTo("localhost");
+        assertThat(dropCredReq.getUserInfo()).isNull();
+
+        ForestRequest<String> addrCredReq = dynClient.addressUserInfoTakesPrecedence("ping", server.getPort());
+        assertThat(addrCredReq.getHost()).isEqualTo("localhost");
+        assertThat(addrCredReq.getUserInfo()).isEqualTo("addrUser:addrPass");
     }
 
 

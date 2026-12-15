@@ -17,6 +17,7 @@ import com.dtflys.forest.http.UnclosedResponse;
 import com.dtflys.forest.interceptor.ResponseResult;
 import com.dtflys.forest.interceptor.ResponseResultStatus;
 import com.dtflys.forest.interceptor.ResponseSuccess;
+import com.dtflys.forest.logging.MdcContextUtils;
 import com.dtflys.forest.retryer.ForestRetryer;
 import com.dtflys.forest.utils.ForestProgress;
 import com.dtflys.forest.utils.ReflectUtils;
@@ -102,7 +103,9 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
             }
             return resultData;
         } catch (Throwable th) {
-            Object resultData = response.getResult();
+            // 流式/SSE 请求返回 ForestResponse 时，错误路径不得调用 response.getResult() 抢先全量消费未知大小的错误流
+            Object resultData = (request.isReceiveStream() && ForestResponse.class.isAssignableFrom(resultRawClass))
+                    ? null : response.getResult();
             handleResult(resultData);
             if (ForestResponse.class.isAssignableFrom(resultRawClass)) {
                 if (!(resultData instanceof ForestResponse)) {
@@ -220,6 +223,10 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
         final OnError onError = request.getOnError();
         if (onError != null) {
             onError.onError(e, request, response);
+            // 流式/SSE 请求且返回 ForestResponse 时，避免 onError 未消费响应体却被 getResult() 隐式全量读入内存
+            if (request.isReceiveStream() && ForestResponse.class.isAssignableFrom(resultRawClass)) {
+                return response;
+            }
             resultData = response.getResult();
             return resultData;
         }
@@ -296,16 +303,17 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
                 Type[] argTypes = ReflectUtils.toParameterizedType(resultType).getActualTypeArguments();
                 if (argTypes.length == 0) {
                     this.resultData = (T) ((ForestFuture<?>) resultData).toCompletableFuture();
+                } else {
+                    this.resultData = (T) ((ForestFuture<?>) resultData).toCompletableFuture(argTypes[0]);
                 }
-                this.resultData = (T) ((ForestFuture<?>) resultData).toCompletableFuture(argTypes[0]);
             } else if (resultData instanceof Future) {
-                this.resultData = (T) CompletableFuture.supplyAsync(() -> {
+                this.resultData = (T) CompletableFuture.supplyAsync(MdcContextUtils.wrapSupplier(() -> {
                     try {
                         return resultData.get();
                     } catch (InterruptedException | ExecutionException e) {
                         throw new ForestRuntimeException(e);
                     }
-                });
+                }));
             }
 
             return this.resultData;

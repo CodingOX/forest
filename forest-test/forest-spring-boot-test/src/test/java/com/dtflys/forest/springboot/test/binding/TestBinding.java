@@ -47,9 +47,14 @@ public class TestBinding extends BaseSpringBootTest {
     public void testBindingVar() {
         server.enqueue(new MockResponse().setBody(EXPECTED));
         ForestRequest<String> request = bindingVarClient.testBindingVar();
+        // application-address.yml 配置了 base-address-scheme=https / base-address-host=127.0.0.1，
+        // #11 修复全局 baseAddress 继承后 @Address(port=...) 保留全局 scheme/host，发往纯 HTTP MockWebServer 前需切回 http
+        assertThat(request.getScheme()).isEqualTo("https");
+        assertThat(request.getHost()).isEqualTo("127.0.0.1");
         assertThat(request.port()).isEqualTo(server.getPort());
         assertThat(request.path()).isEqualTo("/" + testVariables.getTestName());
-        request.execute();
+        String result = request.scheme("http").executeAsString();
+        assertThat(result).isEqualTo(EXPECTED);
     }
 
 }

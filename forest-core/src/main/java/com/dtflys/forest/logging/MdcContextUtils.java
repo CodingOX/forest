@@ -13,7 +13,7 @@ import java.util.function.Supplier;
  */
 public final class MdcContextUtils {
 
-    private static final boolean SLF4J_MDC_AVAILABLE = detectSlf4jMdc();
+    private static volatile boolean slf4jMdcAvailable = detectSlf4jMdc();
 
     private MdcContextUtils() {
     }
@@ -33,7 +33,7 @@ public final class MdcContextUtils {
      * @return {@code true}: 可用，{@code false}: 不可用（自动降级）
      */
     public static boolean isAvailable() {
-        return SLF4J_MDC_AVAILABLE;
+        return slf4jMdcAvailable;
     }
 
     /**
@@ -42,12 +42,14 @@ public final class MdcContextUtils {
      * @return MDC 快照副本；若无上下文或类路径无 SLF4J 则返回 {@code null}
      */
     public static Map<String, String> capture() {
-        if (!SLF4J_MDC_AVAILABLE) {
+        if (!slf4jMdcAvailable) {
             return null;
         }
         try {
             return Slf4jMdcBridge.getCopyOfContextMap();
         } catch (LinkageError ignored) {
+            // 首次触发链接/初始化异常后立即熔断降级，避免后续每次请求重复抛错
+            slf4jMdcAvailable = false;
             return null;
         }
     }
@@ -65,7 +67,7 @@ public final class MdcContextUtils {
      * @return 执行线程原有的 MDC 快照（用于传给 {@link #restore(Map)}）
      */
     public static Map<String, String> apply(Map<String, String> captured) {
-        if (!SLF4J_MDC_AVAILABLE) {
+        if (!slf4jMdcAvailable) {
             return null;
         }
         try {
@@ -73,6 +75,7 @@ public final class MdcContextUtils {
             Slf4jMdcBridge.setOrClear(captured);
             return previous;
         } catch (LinkageError ignored) {
+            slf4jMdcAvailable = false;
             return null;
         }
     }
@@ -83,12 +86,13 @@ public final class MdcContextUtils {
      * @param previous {@link #apply(Map)} 返回的原上下文快照
      */
     public static void restore(Map<String, String> previous) {
-        if (!SLF4J_MDC_AVAILABLE) {
+        if (!slf4jMdcAvailable) {
             return;
         }
         try {
             Slf4jMdcBridge.setOrClear(previous);
         } catch (LinkageError ignored) {
+            slf4jMdcAvailable = false;
         }
     }
 
@@ -100,7 +104,7 @@ public final class MdcContextUtils {
      * @return 带 MDC 透传能力的 {@link Supplier}
      */
     public static <R> Supplier<R> wrapSupplier(Supplier<R> supplier) {
-        if (!SLF4J_MDC_AVAILABLE || supplier == null) {
+        if (!slf4jMdcAvailable || supplier == null) {
             return supplier;
         }
         final Map<String, String> captured = capture();
@@ -121,7 +125,7 @@ public final class MdcContextUtils {
      * @return 带 MDC 透传能力的 {@link Runnable}
      */
     public static Runnable wrapRunnable(Runnable runnable) {
-        if (!SLF4J_MDC_AVAILABLE || runnable == null) {
+        if (!slf4jMdcAvailable || runnable == null) {
             return runnable;
         }
         final Map<String, String> captured = capture();

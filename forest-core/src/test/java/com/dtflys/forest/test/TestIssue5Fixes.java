@@ -4,6 +4,7 @@ import com.dtflys.forest.backend.ContentType;
 import com.dtflys.forest.backend.httpclient.HttpclientBackend;
 import com.dtflys.forest.backend.okhttp3.OkHttp3Backend;
 import com.dtflys.forest.config.ForestConfiguration;
+import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.http.ForestAddress;
 import com.dtflys.forest.http.ForestCookie;
 import com.dtflys.forest.http.ForestCookies;
@@ -25,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Date;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -32,6 +34,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Issue #5 回归测试：ContentType subtype（#254）、Cookie 边界处理（#245）与 IPv6 支持（#256）
@@ -109,6 +112,16 @@ public class TestIssue5Fixes {
         assertThat(response.getContentType().isJson()).isTrue();
     }
 
+    @Test
+    public void testContentTypeInvalidLaterCharsetFallsBackToDefault() {
+        // 靠后位置出现非法或 JVM 不支持的 charset 时，应回退 defaultCharset 而不中断响应解析
+        ContentType ct = new ContentType("text/html; foo=bar; charset=bogus-xyz-999", StandardCharsets.UTF_8);
+        assertThat(ct.getType()).isEqualTo("text");
+        assertThat(ct.getSubType()).isEqualTo("html");
+        assertThat(ct.getCharset()).isEqualTo(StandardCharsets.UTF_8);
+        assertThat(ct.isHasDefinedCharset()).isTrue();
+    }
+
     // ==================== Cookie (#245) ====================
 
     @Test
@@ -154,6 +167,56 @@ public class TestIssue5Fixes {
 
         RecordedRequest recorded = server.takeRequest();
         assertThat(recorded.getHeader("Cookie")).isEqualTo("JSESSIONID=NEW");
+    }
+
+    @Test
+    public void testLegitimateCookiesWithReservedAttributeNamesAndClearHeaderReset() throws Exception {
+        // 常规 Cookie 头中名为 path/version/domain/comment 的合法业务 Cookie 不得被误删
+        ForestCookies cookies1 = ForestCookies.parse("path=abc; JSESSIONID=1");
+        assertThat(cookies1.size()).isEqualTo(2);
+        assertThat(cookies1.allCookies().get(0).getName()).isEqualTo("path");
+        assertThat(cookies1.allCookies().get(0).getValue()).isEqualTo("abc");
+        assertThat(cookies1.allCookies().get(1).getName()).isEqualTo("JSESSIONID");
+
+        ForestCookies cookies2 = ForestCookies.parse("JSESSIONID=1; version=2; domain=foo; comment=bar");
+        assertThat(cookies2.size()).isEqualTo(4);
+
+        // 单个含非法非 ASCII 名称的 Cookie 片段应跳过，而非导致整条 Cookie 头解析抛异常
+        ForestCookies cookies3 = ForestCookies.parse("JSESSIONID=1; 名=2; token=ok");
+        assertThat(cookies3.size()).isEqualTo(2);
+        assertThat(cookies3.allCookies().get(0).getName()).isEqualTo("JSESSIONID");
+        assertThat(cookies3.allCookies().get(1).getName()).isEqualTo("token");
+
+        // ForestHeaderMap.clear() 后再 addCookie 不得写入已脱离列表的孤儿 cookieHeader
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("ok"));
+        ForestRequest<?> req = createConfig()
+                .get("http://localhost:" + server.getPort() + "/clear-cookie")
+                .addHeader("Cookie", "OLD=1");
+        req.getHeaders().clear();
+        req.addCookie(new ForestCookie("FRESH", "2"));
+        req.execute(ForestResponse.class);
+        RecordedRequest recorded = server.takeRequest();
+        assertThat(recorded.getHeader("Cookie")).isEqualTo("FRESH=2");
+    }
+
+    @Test
+    public void testCookieMaxAgeZeroAndPastExpiresMarkExpiredImmediately() {
+        long now = System.currentTimeMillis();
+        ForestCookie cZero = ForestCookie.parse("http://example.com/", now, "JSESSIONID=gone; Max-Age=0; Path=/");
+        assertThat(cZero).isNotNull();
+        assertThat(cZero.isPersistent()).isTrue();
+        assertThat(cZero.getMaxAgeAsSeconds()).isEqualTo(0);
+        assertThat(cZero.isExpired(now)).isTrue();
+        assertThat(cZero.isExpired(new Date(now))).isTrue();
+
+        ForestCookie cNeg = ForestCookie.parse("http://example.com/", now, "JSESSIONID=gone; Max-Age=-10; Path=/");
+        assertThat(cNeg).isNotNull();
+        assertThat(cNeg.isExpired(now)).isTrue();
+
+        ForestCookie cPast = ForestCookie.parse("http://example.com/", now, "JSESSIONID=gone; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/");
+        assertThat(cPast).isNotNull();
+        assertThat(cPast.isPersistent()).isTrue();
+        assertThat(cPast.isExpired(now)).isTrue();
     }
 
     @Test
@@ -297,6 +360,22 @@ public class TestIssue5Fixes {
         // basePath 传入 IPv6 完整 URL
         ForestRequest<?> req6 = config.get("/users").basePath("http://[::1]:8080/api");
         assertThat(req6.urlString()).isEqualTo("http://[::1]:8080/api/users");
+
+        // 不同入口构造的同一 IPv6 地址应规范化为统一的 [::1] host 表示，共享同一 ForestRoute
+        assertThat(req1.url().getHost()).isEqualTo("[::1]");
+        assertThat(req4.url().getHost()).isEqualTo("[::1]");
+        assertThat(req5.url().getHost()).isEqualTo("[::1]");
+        assertThat(req4.url().getRoute()).isSameAs(req1.url().getRoute());
+        assertThat(req5.url().getRoute()).isSameAs(req1.url().getRoute());
+
+        // 未闭合 IPv6 方括号应抛出 ForestRuntimeException，而非静默接受
+        assertThatThrownBy(() -> ForestURL.parse("http://[::1:8080/x"))
+                .isInstanceOf(ForestRuntimeException.class);
+
+        // 无协议 IPv6 非法端口应与普通无协议路径一致退回路径处理，不得抛出未捕获 NumberFormatException
+        ForestURL invalidPortUrl = ForestURL.parse("[::1]:abc");
+        assertThat(invalidPortUrl.getHost()).isNull();
+        assertThat(invalidPortUrl.getPath()).contains("[::1]:abc");
     }
 
     @Test

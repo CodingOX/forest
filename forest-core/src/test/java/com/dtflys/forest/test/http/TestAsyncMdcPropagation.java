@@ -1,14 +1,21 @@
 package com.dtflys.forest.test.http;
 
 import com.dtflys.forest.backend.AsyncCallerRunsPolicy;
+import com.dtflys.forest.backend.KotlinCoroutineHttpExecutor;
 import com.dtflys.forest.backend.httpclient.HttpclientBackend;
 import com.dtflys.forest.backend.okhttp3.OkHttp3Backend;
 import com.dtflys.forest.config.ForestConfiguration;
+import com.dtflys.forest.converter.json.ForestJacksonConverter;
 import com.dtflys.forest.http.ForestAsyncMode;
 import com.dtflys.forest.http.ForestFuture;
+import com.dtflys.forest.http.ForestResponse;
+import com.dtflys.forest.http.ForestURL;
 import com.dtflys.forest.logging.DefaultLogHandler;
+import com.dtflys.forest.logging.ForestJDKLogger;
+import com.dtflys.forest.logging.ForestLogger;
 import com.dtflys.forest.logging.MdcContextUtils;
 import com.dtflys.forest.logging.RequestLogMessage;
+import com.dtflys.forest.utils.ForestDataType;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import org.junit.After;
@@ -22,11 +29,15 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.lang.reflect.Type;
+import java.nio.charset.Charset;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -262,6 +273,78 @@ public class TestAsyncMdcPropagation {
     }
 
     @Test
+    public void testKotlinCoroutineExceptionReleasesChannelPermitAndDoesNotHang() throws Exception {
+        // 将协程通道容量缩至 2，连续触发 4 次异常后再发正常请求，验证异常不会泄漏 channel 名额导致永久挂起
+        KotlinCoroutineHttpExecutor.Companion.restartPool();
+        try {
+            ForestConfiguration config = ForestConfiguration.createConfiguration();
+            config.setBackendName(backendName);
+            config.setCacheEnabled(false);
+            config.setRetryCount(0);
+            config.setMaxAsyncQueueSize(2);
+
+            for (int i = 0; i < 4; i++) {
+                server.enqueue(new MockResponse().setResponseCode(200).setBody("boom-" + i));
+                ForestFuture<String> failedFuture = config.get("http://localhost:" + server.getPort() + "/kt-boom-" + i)
+                        .async()
+                        .asyncMode(ForestAsyncMode.KOTLIN_COROUTINE)
+                        .onSuccess((data, req, res) -> {
+                            throw new RuntimeException("simulated-callback-error");
+                        })
+                        .execute(ForestFuture.class);
+                try {
+                    failedFuture.toCompletableFuture(ForestResponse.class).get(2, TimeUnit.SECONDS);
+                } catch (ExecutionException expected) {
+                    assertThat(expected.getCause()).hasMessageContaining("simulated-callback-error");
+                }
+            }
+
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("kt-recovered"));
+            ForestFuture<String> okFuture = config.get("http://localhost:" + server.getPort() + "/kt-ok")
+                    .async()
+                    .asyncMode(ForestAsyncMode.KOTLIN_COROUTINE)
+                    .execute(ForestFuture.class);
+            assertThat(okFuture.await(2, TimeUnit.SECONDS).getContent()).isEqualTo("kt-recovered");
+        } finally {
+            KotlinCoroutineHttpExecutor.Companion.restartPool();
+        }
+    }
+
+    @Test
+    public void testForestFutureToCompletableFuturePropagatesMdc() throws Exception {
+        ForestConfiguration config = createSingleThreadAsyncConfig();
+        AtomicReference<String> converterTrace = new AtomicReference<>();
+        // 在自定义转换器中读取 commonPool 线程执行 await().get(type) 时的 MDC
+        config.getConverterMap().put(ForestDataType.JSON, new ForestJacksonConverter() {
+            @Override
+            public <T> T convertToJavaObject(byte[] source, Type targetType, Charset charset) {
+                converterTrace.set(MDC.get("traceId"));
+                return super.convertToJavaObject(source, targetType, charset);
+            }
+
+            @Override
+            public <T> T convertToJavaObject(String source, Type targetType) {
+                converterTrace.set(MDC.get("traceId"));
+                return super.convertToJavaObject(source, targetType);
+            }
+        });
+
+        server.enqueue(new MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"ok\":true}"));
+
+        MDC.put("traceId", "trace-cf-001");
+        ForestFuture<?> ff = config.get("http://localhost:" + server.getPort() + "/cf-mdc")
+                .async()
+                .executeAsFuture();
+        CompletableFuture<Map> cf = ff.toCompletableFuture(Map.class);
+        Map<?, ?> parsed = cf.get(5, TimeUnit.SECONDS);
+        assertThat(parsed.get("ok")).isEqualTo(true);
+        assertThat(converterTrace.get()).isEqualTo("trace-cf-001");
+    }
+
+    @Test
     public void testAsyncSseMdcPropagationAndCleanup() throws Exception {
         ForestConfiguration config = createSingleThreadAsyncConfig();
         server.enqueue(new MockResponse()
@@ -299,8 +382,7 @@ public class TestAsyncMdcPropagation {
                 if (name.startsWith("org.slf4j.")) {
                     throw new ClassNotFoundException("Blocked for test: " + name);
                 }
-                if (name.equals(MdcContextUtils.class.getName())
-                        || name.startsWith(MdcContextUtils.class.getName() + "$")) {
+                if (name.startsWith("com.dtflys.forest.")) {
                     String resource = name.replace('.', '/') + ".class";
                     try (InputStream in = parent.getResourceAsStream(resource)) {
                         if (in == null) {
@@ -341,5 +423,17 @@ public class TestAsyncMdcPropagation {
         @SuppressWarnings("unchecked")
         Supplier<String> wrapped = (Supplier<String>) wrapSupplier.invoke(null, (Supplier<String>) () -> "degraded-ok");
         assertThat(wrapped.get()).isEqualTo("degraded-ok");
+
+        // 同时验证 ForestURL 在无 SLF4J 类路径下能够正常类初始化、解析并在缺 host 时调用 warn 日志降级到 ForestJDKLogger，不抛 NoClassDefFoundError
+        ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
+        Thread.currentThread().setContextClassLoader(slf4jBlockedLoader);
+        try {
+            Class<?> isolatedUrlClass = Class.forName(ForestURL.class.getName(), true, slf4jBlockedLoader);
+            Object isolatedUrl = isolatedUrlClass.getMethod("parse", String.class).invoke(null, "/no-slf4j");
+            isolatedUrlClass.getMethod("checkAndComplete").invoke(isolatedUrl);
+            assertThat(isolatedUrlClass.getMethod("getHost").invoke(isolatedUrl)).isEqualTo("localhost");
+        } finally {
+            Thread.currentThread().setContextClassLoader(prevTccl);
+        }
     }
 }
