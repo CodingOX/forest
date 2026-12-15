@@ -45,9 +45,9 @@
 
 | 上游来源与编号（Gitee `dromara/forest`） | 问题摘要 | 本仓 Issue | 分类与状态 |
 | :--- | :--- | :--- | :--- |
-| `#I8S4IK`, `#I709IX`, `#I9406M`, `#I6C5ZS`, `#ICLX0X`, `#IBNEFV`, `#I7MV2Z`, `#I6DRCR`, `#I64FJL`（次级路径） | `MethodLifeCycleHandler` 异常覆盖/吞没、`ForestResponse<T>` 泛型擦除（`getResultOpt`）、反序列化失败静默回退 `String` 与异步 `OnError` 异常静默丢失 | [#23](https://github.com/CodingOX/forest/issues/23) | `bug` / 待处理 |
-| `#I6NLW6`, `#I9KC59` | `@DownloadFile` 在 HttpClient 后端经 `HttpclientEntity` 全量缓冲至 `ByteArrayOutputStream` 导致大文件下载 OOM | [#24](https://github.com/CodingOX/forest/issues/24) | `bug` / 待处理 |
-| `#I8AQ66`（附 `#I5F81D` 核查发现 `expireTime.getNano()`） | `FixedRequestPool` 高并发不成对 `finish()` 致 `runningPoolSize` / `route.requestCount` 负值、中断队列泄漏、HttpClient 重试死锁与缓存 TTL 单位 Bug | [#25](https://github.com/CodingOX/forest/issues/25) | `bug` / 待处理 |
+| `#I8S4IK`, `#I709IX`, `#I9406M`, `#I6C5ZS`, `#ICLX0X`, `#IBNEFV`, `#I7MV2Z`, `#I6DRCR`, `#I64FJL`（次级路径） | `MethodLifeCycleHandler` 异常覆盖/吞没、`ForestResponse<T>` 泛型擦除（`getResultOpt`）、反序列化失败静默回退 `String` 与异步 `OnError` 异常静默丢失 | [#23](https://github.com/CodingOX/forest/issues/23) | `bug` / 已解决（`512c184d`） |
+| `#I6NLW6`, `#I9KC59` | `@DownloadFile` 在 HttpClient 后端经 `HttpclientEntity` 全量缓冲至 `ByteArrayOutputStream` 导致大文件下载 OOM | [#24](https://github.com/CodingOX/forest/issues/24) | `bug` / 已解决（`10f4f9a5`） |
+| `#I8AQ66`（附 `#I5F81D` 核查发现 `expireTime.getNano()`） | `FixedRequestPool` 高并发不成对 `finish()` 致 `runningPoolSize` / `route.requestCount` 负值、中断队列泄漏、HttpClient 重试死锁与缓存 TTL 单位 Bug | [#25](https://github.com/CodingOX/forest/issues/25) | `bug` / 已解决（`5fc5cf8a`） |
 | `#I6MTG1` | `@DecompressGzip` 双后端 `setupGzip()` 条件反转、HttpClient 初始化顺序错误及非 `String` 返回类型未解压 | [#26](https://github.com/CodingOX/forest/issues/26) | `bug` / 待处理 |
 | `#I7E7SZ`, `#I63WWN` | `ForestCookieHeader` 缺 `clone()` 致重定向 Cookie 丢失/置空；`ForestProxy` 自定义 Header 无用户名崩溃且未正确注入代理隧道 | [#27](https://github.com/CodingOX/forest/issues/27) | `bug` / 待处理 |
 | `#I7HPVP`, `#I6OFJX`, `#I7STQK` | HttpClient 未设 `SocketConfig.soTimeout` 致 TLS/代理握手无限阻塞、`ForestRequest.clone()` 漏拷超时、`timeout=-1` 在 OkHttp3 崩溃 | [#28](https://github.com/CodingOX/forest/issues/28) | `bug` / 待处理 |
