@@ -39,7 +39,7 @@
 	</scm>
 
 	<properties>
-		<revision>1.8.1</revision>
+		<revision>1.9.0</revision>
 		<maven.deploy.skip>false</maven.deploy.skip>
 		<skipTests>true</skipTests>
 		<maven.compiler.source>8</maven.compiler.source>

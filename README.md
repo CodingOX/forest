@@ -68,7 +68,7 @@ Forest 是一个高层、极简的声明式 Java HTTP 客户端框架。相比�
 <dependency>
     <groupId>io.github.codingox</groupId>
     <artifactId>forest-spring-boot3-starter</artifactId> <!-- Spring Boot 2 请用 forest-spring-boot-starter -->
-    <version>1.8.1</version>
+    <version>1.9.0</version>
 </dependency>
 ```
 
@@ -118,7 +118,7 @@ Forest 是一个高层、极简的声明式 Java HTTP 客户端框架。相比�
 <dependency>
     <groupId>io.github.codingox</groupId>
     <artifactId>forest-spring-boot3-starter</artifactId>
-    <version>1.8.1</version>
+    <version>1.9.0</version>
 </dependency>
 ```
 
@@ -128,7 +128,7 @@ Forest 是一个高层、极简的声明式 Java HTTP 客户端框架。相比�
 <dependency>
     <groupId>io.github.codingox</groupId>
     <artifactId>forest-spring-boot-starter</artifactId>
-    <version>1.8.1</version>
+    <version>1.9.0</version>
 </dependency>
 ```
 
