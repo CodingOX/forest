@@ -50,6 +50,7 @@ Forest 是一个高层、极简的声明式 Java HTTP 客户端框架。相比�
 ## 文档与资源
 
 - **版本变更日志**：[CHANGELOG.md](CHANGELOG.md)
+- **上游排查与修复台账**：[docs/upstream-triage.md](docs/upstream-triage.md)
 - **路线图与进度**：[GitHub Milestones](https://github.com/CodingOX/forest/milestones) / [GitHub Releases](https://github.com/CodingOX/forest/releases)
 - **示例工程**：[forest-examples](forest-examples)（含 Spring Boot 2 / Spring Boot 3 / Solon / ChatGPT / DeepSeek 示例）
 - **原版官方文档（用法参考）**：[https://forest.kim/](https://forest.kim/)（原上游社区文档，API 与注解用法完全适用）

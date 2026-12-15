@@ -24,7 +24,7 @@
   - **运行时传递依赖安全升级（全量保持 JDK 8 与 v1.x 向后兼容）**：`json-path` `2.9.0 → 2.10.0`（自带 `json-smart:2.6.0`，消除高危 CVE-2024-57699）、`httpclient`/`httpcore` 对齐至 4.x 最终版 `4.5.14`/`4.4.16`、`commons-io` `2.18.0 → 2.22.0`、`hutool-core` `5.8.35 → 5.8.48`、`protobuf-java` `3.25.5 → 3.25.9`、`slf4j-api` `2.0.16 → 2.0.20`；Boot 2 Starter 锁定 `snakeyaml:1.33`。
   - **清理 Starter 与根 POM 传递污染及隐式依赖泄漏**：移除 `forest-spring-boot3-starter` 未使用的 `caffeine:3.1.8`；为两版 Starter 的 `spring-boot-configuration-processor` 补齐 `<optional>true</optional>`；将根 POM 的 `mockserver-netty` 与 `xercesImpl` 收敛至 `test` scope，并同步修复此前被隐式遮蔽的 4 处源码问题（`MappingURLTemplate` 改用 JDK 原生 `ThreadLocalRandom` 替代未声明的 `commons-lang3`、`ForestConvertException` 修复误导包 `org.joda.time.convert.Converter` 为 `ForestConverter`、`HttpclientForestResponse` 删除未用 `javax.mail` 导入、`forest-core` 显式声明 `javax.servlet-api:provided` 与 `kotlinx-coroutines-core:1.8.1`）。
   - **可选/编译期/测试期依赖 CVE 治理**：`fastjson` `1.2.83 → 1.2.84`（CVE-2026-16723）、`fastjson2` `2.0.53 → 2.0.66`（同步修复 `ForestFastjson2Converter.convertObjectToMap` 在 `fastjson2 2.0.6x` 下误将 POJO 中的 `Lazy` Lambda 转为循环 `JSONObject` 的兼容性问题）、`jackson` `2.18.2 → 2.18.13`（17 项漏洞）、`spring-framework` `5.3.20 → 5.3.39`、`commons-fileupload` `1.5 → 1.6.0`（CVE-2025-48976）、`commons-lang3` `3.9 → 3.22.0`（CVE-2025-48924）、`netty-all` `4.1.115.Final → 4.1.142.Final`（25 项漏洞）、`logback` `1.5.15 → 1.5.38`、`log4j` `2.17.1 → 2.25.6`。
-- **加强 `ForestResponse.getFilename()` 路径穿越纵深防御（上游 PR #268）**
+- **加强 `ForestResponse.getFilename()` 路径穿越纵深防御（#20，上游 PR #268）**
   - `ForestResponse.getFilename()` 对来自 `Content-Disposition` 的远端文件名自动剥离目录前缀（`/`、`\`）并过滤空串、`.`、`..` 及空字节 `\0`，降低业务直接读取文件名落盘的路径穿越风险；同时新增 `getRawFilename()` 供 `DownloadLifeCycle` 维持 `@DownloadFile` 的严格拒绝抛错契约。
 
 ### Added
@@ -40,28 +40,28 @@
   - `TestBackendContract`（42 用例）、`TestSSEProtocolEdgeCases`（30 用例）、`TestConcurrencySafety`（4 用例）、`TestOkHttp4Compatibility`、`TestIssue5Fixes`、`TestAsyncMdcPropagation`、`TestRelease190UpstreamFixes`、`ClientFactoryBeanRoleTest`、`TestForestScannerRegisterIsolation`。
 
 ### Fixed
-- **修复 OkHttp 后端以流式 `@DataFile` 上传大文件引发 OOM 的缺陷（上游 Gitee #ID5HFP）**
+- **修复 OkHttp 后端以流式 `@DataFile` 上传大文件引发 OOM 的缺陷（#19，上游 Gitee #ID5HFP）**
   - 新增 `OkHttpStreamingBody`（8KB 分块写入并标记 `isOneShot()`、在 `finally` 安全关闭输入流），替代 `OkHttp3BodyBuilder.createFileBody` 中一次性 `multipart.getBytes()` 加载整文件的做法。
-- **修复 3 个转换器忽略 `charset` 参数导致非 UTF-8 平台（如 Windows GBK）乱码（上游 Gitee #IDPCOM / !113）**
+- **修复 3 个转换器忽略 `charset` 参数导致非 UTF-8 平台（如 Windows GBK）乱码（#19，上游 Gitee #IDPCOM / !113）**
   - `DefaultAutoConverter` 新增 `charset` 感知转换重载并在 `readAsString` / `bytesToString` / `inputStreamToString` / `fileToString` 严格传递编码（默认 UTF-8）；`DefaultBinaryConverter` 不再硬编码 UTF-8 或平台默认编码；`ForestJacksonConverter.convertToJavaObject(InputStream, ..., Charset)` 改用带显式字符集的 `InputStreamReader` 解码。
-- **修复 `OkHttp3BodyBuilder` 3 处请求体边界缺陷与 `HttpclientBodyBuilder` 丢失 `boundary` 问题（上游 Gitee #IDFNEV / !132 / !112）**
+- **修复 `OkHttp3BodyBuilder` 3 处请求体边界缺陷与 `HttpclientBodyBuilder` 丢失 `boundary` 问题（#19，上游 Gitee #IDFNEV / !132 / !112）**
   - 修正 `OkHttp3BodyBuilder.setStringBody` 将 `isNotBlank(rawContentType)` 误写为 `isBlank` 的缺陷；补齐 `addMultipart` 与 `setBinaryBody` 对非法 `Content-Type` 的显式异常校验并移除无界静态 `MEDIA_TYPE_CACHE`；修正空 multipart 占位 MIME 类型拼写错误（`"text/pain"` → `"text/plain"`）。
   - 修复 `HttpclientBodyBuilder.setFileBody` 在用户显式声明 `multipart/form-data` Content-Type 时未生成并回写 `boundary` 的缺陷。
-- **修复 `AsyncHttpExecutor` 异步线程池未捕获异常静默丢失，并统一双后端同步异常透传行为（上游 Gitee !108 / `b1f1d6b0`）**
+- **修复 `AsyncHttpExecutor` 异步线程池未捕获异常静默丢失，并统一双后端同步异常透传行为（#20，上游 Gitee !108 / `b1f1d6b0`）**
   - `AsyncHttpExecutor.execute` 补充 `future.exceptionally(...)` 兜底，在底层同步执行器尚未产出响应时恢复 MDC 上下文并将异常转交 `lifeCycleHandler.handleSyncWithException(...)`（同时防止已处理异常重复回调 `onError`）。
   - 移除 `SyncHttpclientRequestSender` 对自定义非 `ForestRuntimeException` 的多余二次包装，使 HttpClient 与 OkHttp3 后端的异常类型完全一致。
-- **修复 `ForestURL.setScheme` 未刷新 `ssl` 标记、Elvis 表达式误判空与 JSONPath 空值 NPE（上游 Gitee !109 / #IJN74H / #IDPICX）**
+- **修复 `ForestURL.setScheme` 未刷新 `ssl` 标记、Elvis 表达式误判空与 JSONPath 空值 NPE（#20，上游 Gitee !109 / #IJN74H / #IDPICX）**
   - `ForestURL.setScheme` 与 `setAddress` 同步刷新 `ssl` 标记与 URL 缓存（`https` 不再误用 80 端口，且大小写不敏感）。
   - `MappingElvisExpr.render` 改用 `obj == MappingValue.EMPTY` 替代 `obj instanceof MappingValue`，修复 `@Var` 非全局变量恒回退默认值的问题。
   - `ResultGetter.getByPath` 捕获 `PathNotFoundException` 并对 `null` 节点安全返回 `null`，避免 NPE。
-- **修复高并发 `ForestDynamicURL` 竞态、`ForestProxy` 缓存串号与 `SocksAuthenticator` 空密码 NPE（上游 Gitee #IKBEIY / GitHub #170）**
+- **修复高并发 `ForestDynamicURL` 竞态、`ForestProxy` 缓存串号与 `SocksAuthenticator` 空密码 NPE（#20，上游 Gitee #IKBEIY / GitHub #170）**
   - `ForestDynamicURL.checkAndRefreshURL()` 改用 `ReentrantLock` 先在局部对象完成模板渲染再安全发布给 `volatile renderedURL`，消除高并发读取到半初始化对象导致 `host` 丢失退化为 `localhost` 的竞态。
   - `ForestProxy.cacheKey()` 纳入 `type`、`username`、`password` 与 `charset`，防止同 `host:port` 不同协议或账号的代理串用缓存客户端；修复 `SocksAuthenticator` 使用 `Optional.of(password)` 在空密码时抛出 NPE 的问题。
-- **修复 `URLEncoder` 非 ASCII 数字误判、日志配置与裸栈输出、OkHttp 响应 `boundary` 丢失及 `BasicAuth` 空密码问题（上游 Gitee #IKREI6 / !133 / #IJU9G5 / #ID6FBJ / GitHub #122 / #151）**
+- **修复 `URLEncoder` 非 ASCII 数字误判、日志配置与裸栈输出、OkHttp 响应 `boundary` 丢失及 `BasicAuth` 空密码问题（#19 / #20，上游 Gitee #IKREI6 / !133 / #IJU9G5 / #ID6FBJ / GitHub #122 / #151）**
   - `URLEncoder.isHexCharacter` 收紧为 ASCII `'0'..'9'`，修复 `%１２` / `%١٢` 等非 ASCII 数字前百分号漏编码问题。
   - `BaseLogEnabledLifeCycle` 补齐接口级 `@LogEnabled` 的 `logRequestHeaders`、`logRequestBody`、`logResponseHeaders` 属性复制；移除 `MethodLifeCycleHandler` 绕过 `log-enabled=false` 的裸 `th.printStackTrace()`。
   - `OkHttp3ForestResponse` 使用完整 `mediaType.toString()` 构造 `ContentType`，保留 `boundary` 等响应参数；`BasicAuth` 对 `null` 密码按空串 `""` 处理，避免拼接出 `"username:null"`。
-- **完善 Spring `ClientFactoryBean` 基础设施角色与多上下文扫描隔离（上游 Gitee #IJU8UT / #IK8552 规避）**
+- **完善 Spring `ClientFactoryBean` 基础设施角色与多上下文扫描隔离（#21，上游 Gitee #IJU8UT / #IK8552 规避）**
   - `ClientFactoryBeanUtils` 为代理 `FactoryBean` 标记 `BeanDefinition.ROLE_INFRASTRUCTURE`；新增 `ForestConfiguration.createNewConfiguration(id)` 并在 Boot 2 / Boot 3 `ForestBeanRegister` 中使用，保证同 JVM 多上下文配置独立。
   - Boot 2 / Boot 3 `ForestScannerRegister` 改为按 `BeanDefinitionRegistry` 隔离扫描配置，同上下文内多个 `@ForestScan` 累加且不被官方 `ForestAutoConfiguration` 的默认包覆盖，同时保留静态访问方法维持 v1.x 向后兼容。
 - **修复 Cookie 解析/多值透传与 `ContentType` 多参数解析缺陷（#5，上游 #245 / #254）**
