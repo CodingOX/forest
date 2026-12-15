@@ -402,10 +402,10 @@ mvn -B -ntp test -pl forest-solon-plugin -DskipTests=false
 无论您是遇到兼容性问题、发现了 Bug，还是想协助适配 Spring Boot 4 与新特性，都非常欢迎参与共建：
 
 1. **提 Issue**：前往 [GitHub Issues](https://github.com/CodingOX/forest/issues) 反馈问题或查看 [Milestones](https://github.com/CodingOX/forest/milestones) 中待推进的任务。
-2. **Fork 并新建分支**：从 `master` 分支切出特性或修复分支（如 `feat/spring-boot4-starter` 或 `fix/upload-chinese-filename`）。
+2. **Fork 并新建分支**：从 `main` 分支切出特性或修复分支（如 `feat/spring-boot4-starter` 或 `fix/upload-chinese-filename`）。
 3. **编写代码与测试**：请尽量为修复或新特性补充可离线运行的单元测试（推荐使用 `MockWebServer`），并在本地跑通回归测试。欢迎使用 AI 辅助开发，但请务必自行通读并理解您提交的变更。
-4. **提交 Pull Request**：向 `CodingOX/forest` 的 `master` 分支发起 PR，并在描述中关联对应 Issue（如 `Fixes #3`）。
-5. **CI 与人工 Review**：所有 PR 都会经过 GitHub Actions 自动构建测试以及维护者的人工 Review 后合入 `master`，并随后续版本发布至 Maven Central。
+4. **提交 Pull Request**：向 `CodingOX/forest` 的 `main` 分支发起 PR，并在描述中关联对应 Issue（如 `Fixes #3`）。
+5. **CI 与人工 Review**：所有 PR 都会经过 GitHub Actions 自动构建测试以及维护者的人工 Review 后合入 `main`，并随后续版本发布至 Maven Central。
 
 ---
 
