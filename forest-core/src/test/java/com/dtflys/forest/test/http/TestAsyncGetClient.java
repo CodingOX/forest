@@ -11,8 +11,10 @@ import com.dtflys.forest.http.ForestResponse;
 import com.dtflys.forest.test.ForestClientTest;
 import com.dtflys.forest.retryer.BackOffRetryer;
 import com.dtflys.forest.test.http.client.GetClient;
+import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
 import org.assertj.core.api.Assertions;
 import org.assertj.core.api.AssertionsForClassTypes;
 import org.junit.Assert;
@@ -94,21 +96,41 @@ public class TestAsyncGetClient extends ForestClientTest {
         getClient = configuration.createInstance(GetClient.class);
     }
 
+    /**
+     * 通过闸门阻塞 MockWebServer 响应，直到主线程完成“异步调用未阻塞”断言后再放行，
+     * 避免本机回环响应过快导致的 assertFalse(success/error) 时序竞态。
+     */
+    private CountDownLatch setGatedResponse(MockResponse response) {
+        CountDownLatch release = new CountDownLatch(1);
+        server.setDispatcher(new Dispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                release.await(5, TimeUnit.SECONDS);
+                return response;
+            }
+        });
+        return release;
+    }
+
     @Test
     public void testAsyncSimpleGet1() throws InterruptedException {
-        server.enqueue(new MockResponse().setBody(EXPECTED));
+        CountDownLatch release = setGatedResponse(new MockResponse().setBody(EXPECTED));
         CountDownLatch latch = new CountDownLatch(1);
         final AtomicBoolean success = new AtomicBoolean(false);
-        getClient.asyncSimpleGet(
-                (data, request, response) -> {
-                    log.info("data: " + data);
-                    success.set(true);
-                    assertEquals(EXPECTED, data);
-                    latch.countDown();
-                });
-        log.info("send async get request");
-        assertThat(success.get()).isFalse();
-        latch.await(2, TimeUnit.SECONDS);
+        try {
+            getClient.asyncSimpleGet(
+                    (data, request, response) -> {
+                        log.info("data: " + data);
+                        success.set(true);
+                        assertEquals(EXPECTED, data);
+                        latch.countDown();
+                    });
+            log.info("send async get request");
+            assertThat(success.get()).isFalse();
+        } finally {
+            release.countDown();
+        }
+        assertThat(latch.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(success.get()).isTrue();
     }
 
@@ -256,41 +278,49 @@ public class TestAsyncGetClient extends ForestClientTest {
 
     @Test
     public void testAsyncSimpleGet2() throws InterruptedException {
-        server.enqueue(new MockResponse().setBody(EXPECTED));
+        CountDownLatch release = setGatedResponse(new MockResponse().setBody(EXPECTED));
         CountDownLatch latch = new CountDownLatch(1);
         final AtomicBoolean success = new AtomicBoolean(false);
-        getClient.asyncSimpleGet2(
-                (data, request, response) -> {
-                    AssertionsForClassTypes.assertThat(data).isNotNull();
-                    AssertionsForClassTypes.assertThat(data.getStatus()).isEqualTo("ok");
-                    assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
-                    success.set(true);
-                    assertThat(response.getContent()).isEqualTo(EXPECTED);
-                    latch.countDown();
-                });
-        log.info("send async get request");
-        assertFalse(success.get());
-        latch.await(2, TimeUnit.SECONDS);
+        try {
+            getClient.asyncSimpleGet2(
+                    (data, request, response) -> {
+                        AssertionsForClassTypes.assertThat(data).isNotNull();
+                        AssertionsForClassTypes.assertThat(data.getStatus()).isEqualTo("ok");
+                        assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
+                        success.set(true);
+                        assertThat(response.getContent()).isEqualTo(EXPECTED);
+                        latch.countDown();
+                    });
+            log.info("send async get request");
+            assertFalse(success.get());
+        } finally {
+            release.countDown();
+        }
+        assertThat(latch.await(5, TimeUnit.SECONDS)).isTrue();
         assertTrue(success.get());
     }
 
 
     @Test
     public void testAsyncSimpleGet3() throws InterruptedException {
-        server.enqueue(new MockResponse().setBody(EXPECTED));
+        CountDownLatch release = setGatedResponse(new MockResponse().setBody(EXPECTED));
         CountDownLatch latch = new CountDownLatch(1);
         final AtomicBoolean success = new AtomicBoolean(false);
-        getClient.asyncSimpleGet3(
-                (data, request, response) -> {
-                    AssertionsForClassTypes.assertThat(data).isNotNull();
-                    assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
-                    Assert.assertEquals("ok", data.getStatus());
-                    success.set(true);
-                    latch.countDown();
-                });
-        log.info("send async get request");
-        assertFalse(success.get());
-        latch.await(2, TimeUnit.SECONDS);
+        try {
+            getClient.asyncSimpleGet3(
+                    (data, request, response) -> {
+                        AssertionsForClassTypes.assertThat(data).isNotNull();
+                        assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
+                        Assert.assertEquals("ok", data.getStatus());
+                        success.set(true);
+                        latch.countDown();
+                    });
+            log.info("send async get request");
+            assertFalse(success.get());
+        } finally {
+            release.countDown();
+        }
+        assertThat(latch.await(5, TimeUnit.SECONDS)).isTrue();
         assertTrue(success.get());
     }
 
@@ -311,21 +341,26 @@ public class TestAsyncGetClient extends ForestClientTest {
 
     @Test
     public void testAsyncVarParamGet() throws InterruptedException, ExecutionException {
-        server.enqueue(new MockResponse().setBody(EXPECTED));
+        CountDownLatch release = setGatedResponse(new MockResponse().setBody(EXPECTED));
         final AtomicBoolean success = new AtomicBoolean(false);
         CountDownLatch latch = new CountDownLatch(1);
-        Future<String> future = getClient.asyncVarParamGet("foo", (data, request, response) -> {
-            log.info("data: " + data);
-            success.set(true);
-            assertEquals(EXPECTED, data);
-            latch.countDown();
-        }, (ex, request, response) -> {
-            latch.countDown();
-        });
-        log.info("send async get request");
-        assertFalse(success.get());
+        Future<String> future;
+        try {
+            future = getClient.asyncVarParamGet("foo", (data, request, response) -> {
+                log.info("data: " + data);
+                success.set(true);
+                assertEquals(EXPECTED, data);
+                latch.countDown();
+            }, (ex, request, response) -> {
+                latch.countDown();
+            });
+            log.info("send async get request");
+            assertFalse(success.get());
+        } finally {
+            release.countDown();
+        }
         assertThat(future).isNotNull();
-        latch.await(5, TimeUnit.SECONDS);
+        assertThat(latch.await(5, TimeUnit.SECONDS)).isTrue();
         assertTrue(success.get());
         assertEquals(EXPECTED, future.get());
         assertTrue(future.isDone());
@@ -347,25 +382,30 @@ public class TestAsyncGetClient extends ForestClientTest {
 
     @Test
     public void testAsyncVarParamGetError_404() {
-        server.enqueue(new MockResponse().setResponseCode(404).setBody(EXPECTED));
+        CountDownLatch release = setGatedResponse(new MockResponse().setResponseCode(404).setBody(EXPECTED));
         final AtomicBoolean success = new AtomicBoolean(false);
         final AtomicBoolean error = new AtomicBoolean(false);
-        Future<String> future = getClient.asyncVarParamGet(
-                "error param",
-                (data, request, response) -> {
-                    error.set(false);
-                    success.set(true);
-                    assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
-                }, (ex, request, response) -> {
-                    error.set(true);
-                    success.set(false);
-                    assertTrue(ex instanceof ForestNetworkException);
-                    int statusCode = ((ForestNetworkException) ex).getStatusCode();
-                    log.error("status code = " + statusCode);
-                    assertEquals(404, statusCode);
-                });
-        log.info("send async get request");
-        assertFalse(error.get());
+        Future<String> future;
+        try {
+            future = getClient.asyncVarParamGet(
+                    "error param",
+                    (data, request, response) -> {
+                        error.set(false);
+                        success.set(true);
+                        assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
+                    }, (ex, request, response) -> {
+                        error.set(true);
+                        success.set(false);
+                        assertTrue(ex instanceof ForestNetworkException);
+                        int statusCode = ((ForestNetworkException) ex).getStatusCode();
+                        log.error("status code = " + statusCode);
+                        assertEquals(404, statusCode);
+                    });
+            log.info("send async get request");
+            assertFalse(error.get());
+        } finally {
+            release.countDown();
+        }
         assertThat(future).isNotNull().isInstanceOf(ForestFuture.class);
         ForestFuture<String> forestFuture = (ForestFuture<String>) future;
         forestFuture.await(5, TimeUnit.SECONDS);
@@ -375,30 +415,35 @@ public class TestAsyncGetClient extends ForestClientTest {
 
     @Test
     public void testAsyncVarParamGetError_400() throws InterruptedException {
-        server.enqueue(new MockResponse().setResponseCode(400).setBody(EXPECTED));
+        CountDownLatch release = setGatedResponse(new MockResponse().setResponseCode(400).setBody(EXPECTED));
         final AtomicBoolean success = new AtomicBoolean(false);
         final AtomicBoolean error = new AtomicBoolean(false);
         CountDownLatch latch = new CountDownLatch(1);
-        Future<String> future = getClient.asyncVarParamGet(
-                "error param",
-                (data, request, response) -> {
-                    error.set(false);
-                    success.set(true);
-                    assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
-                    latch.countDown();
-                }, (ex, request, response) -> {
-                    error.set(true);
-                    success.set(false);
-                    assertTrue(ex instanceof ForestNetworkException);
-                    int statusCode = ((ForestNetworkException) ex).getStatusCode();
-                    log.error("status code = " + statusCode);
-                    assertEquals(400, statusCode);
-                    latch.countDown();
-                });
-        log.info("send async get request");
-        assertFalse(error.get());
+        Future<String> future;
+        try {
+            future = getClient.asyncVarParamGet(
+                    "error param",
+                    (data, request, response) -> {
+                        error.set(false);
+                        success.set(true);
+                        assertThat(request.getAsyncMode()).isEqualTo(configuration.getAsyncMode());
+                        latch.countDown();
+                    }, (ex, request, response) -> {
+                        error.set(true);
+                        success.set(false);
+                        assertTrue(ex instanceof ForestNetworkException);
+                        int statusCode = ((ForestNetworkException) ex).getStatusCode();
+                        log.error("status code = " + statusCode);
+                        assertEquals(400, statusCode);
+                        latch.countDown();
+                    });
+            log.info("send async get request");
+            assertFalse(error.get());
+        } finally {
+            release.countDown();
+        }
         assertThat(future).isNotNull();
-        latch.await(5, TimeUnit.SECONDS);
+        assertThat(latch.await(5, TimeUnit.SECONDS)).isTrue();
         assertFalse(success.get());
         assertTrue(error.get());
     }

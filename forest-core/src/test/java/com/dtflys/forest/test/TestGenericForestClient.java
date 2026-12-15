@@ -445,27 +445,35 @@ public class TestGenericForestClient extends ForestClientTest {
                         .async()
                         .setLogConfiguration(logConfiguration)
                         .onSuccess((data, req, res) -> {
-                            latch.countDown();
-                            int c = count.incrementAndGet();
-                            System.out.println(Thread.currentThread().getName() + " 成功: " + req.getAttachment("num"));
-                            if (c == total) {
-//                                System.out.println("第一阶段: 循环已完成");
-                            } else {
-//                                System.out.println("已成功 第一阶段: " + c);
+                            try {
+                                int c = count.incrementAndGet();
+                                System.out.println(Thread.currentThread().getName() + " 成功: " + req.getAttachment("num"));
+                                if (c == total) {
+//                                    System.out.println("第一阶段: 循环已完成");
+                                } else {
+//                                    System.out.println("已成功 第一阶段: " + c);
+                                }
+                            } finally {
+                                // 必须先完成状态更新再 countDown，确保主线程 await 返回时具备 happens-before 可见性
+                                latch.countDown();
                             }
                         })
                         .onError((ex, req, res) -> {
-                            latch.countDown();
-                            int c = count.incrementAndGet();
-                            errorCount.incrementAndGet();
-                            System.out.println(Thread.currentThread().getName() + " 失败: " + req.getAttachment("num"));
-                            if (c == total) {
-//                                System.out.println("第一阶段: 循环已完成");
-                            } else {
-//                                System.out.println("已失败 第一阶段: " + c);
-                            }
+                            try {
+                                int c = count.incrementAndGet();
+                                errorCount.incrementAndGet();
+                                System.out.println(Thread.currentThread().getName() + " 失败: " + req.getAttachment("num"));
+                                if (c == total) {
+//                                    System.out.println("第一阶段: 循环已完成");
+                                } else {
+//                                    System.out.println("已失败 第一阶段: " + c);
+                                }
 
-                            ex.printStackTrace();
+                                ex.printStackTrace();
+                            } finally {
+                                // 必须先递增 errorCount 再 countDown，避免主线程提前唤醒读到 0
+                                latch.countDown();
+                            }
                         })
                         .execute();
             }
@@ -490,32 +498,40 @@ public class TestGenericForestClient extends ForestClientTest {
                         .async()
                         .setLogConfiguration(logConfiguration)
                         .onSuccess((data, req, res) -> {
-                            latch2.countDown();
-                            int c = count2.incrementAndGet();
-                            if (c == total) {
-//                                System.out.println("第二阶段: 循环已完成");
-                            } else {
-//                                System.out.println("已成功 第二阶段: " + c);
+                            try {
+                                int c = count2.incrementAndGet();
+                                if (c == total) {
+//                                    System.out.println("第二阶段: 循环已完成");
+                                } else {
+//                                    System.out.println("已成功 第二阶段: " + c);
+                                }
+                            } finally {
+                                latch2.countDown();
                             }
                         })
                         .onError((ex, req, res) -> {
-                            latch2.countDown();
-                            int c = count2.incrementAndGet();
-                            if (ex != null) {
-//                                System.out.println("第二阶段 异常: " + ex);
-                                errorCount2.incrementAndGet();
-                            }
-                            if (c == total) {
-//                                System.out.println("第二阶段: 循环已失败");
-                            } else {
-                                System.out.println("已失败 第二阶段: " + c);
+                            try {
+                                int c = count2.incrementAndGet();
+                                if (ex != null) {
+//                                    System.out.println("第二阶段 异常: " + ex);
+                                    errorCount2.incrementAndGet();
+                                }
+                                if (c == total) {
+//                                    System.out.println("第二阶段: 循环已失败");
+                                } else {
+                                    System.out.println("已失败 第二阶段: " + c);
+                                }
+                            } finally {
+                                latch2.countDown();
                             }
                         })
                         .execute();
             }
             try {
-                latch2.await();
+                assertThat(latch2.await(30, TimeUnit.SECONDS)).isTrue();
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
             }
             assertThat(errorCount2.get()).isEqualTo(0);
 //            System.out.println("全部已完成");

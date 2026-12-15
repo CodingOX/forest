@@ -7,8 +7,10 @@ import com.dtflys.forest.http.ForestFuture;
 import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.ForestResponse;
 import com.dtflys.forest.http.ForestResponseFactory;
+import com.dtflys.forest.logging.MdcContextUtils;
 import com.dtflys.forest.reflection.MethodLifeCycleHandler;
 
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -100,9 +102,16 @@ public class AsyncHttpExecutor<T> implements HttpExecutor {
 
         private final LifeCycleHandler lifeCycleHandler;
 
+        private final Map<String, String> mdcContext;
+
         public AsyncTask(HttpExecutor executor, LifeCycleHandler lifeCycleHandler) {
+            this(executor, lifeCycleHandler, MdcContextUtils.capture());
+        }
+
+        public AsyncTask(HttpExecutor executor, LifeCycleHandler lifeCycleHandler, Map<String, String> mdcContext) {
             this.executor = executor;
             this.lifeCycleHandler = lifeCycleHandler;
+            this.mdcContext = mdcContext;
         }
 
         public LifeCycleHandler getLifeCycleHandler() {
@@ -112,12 +121,18 @@ public class AsyncHttpExecutor<T> implements HttpExecutor {
 
         @Override
         public ForestResponse get() {
-            executor.execute(lifeCycleHandler);
-            if (lifeCycleHandler instanceof MethodLifeCycleHandler) {
-                final Object result = ((MethodLifeCycleHandler<?>) lifeCycleHandler).getResponse();
-                return (ForestResponse) result;
+            // 透传提交线程的 SLF4J MDC 上下文，并在 finally 恢复原线程上下文（兼顾线程池复用与 CallerRunsPolicy）
+            final Map<String, String> previousMdc = MdcContextUtils.apply(mdcContext);
+            try {
+                executor.execute(lifeCycleHandler);
+                if (lifeCycleHandler instanceof MethodLifeCycleHandler) {
+                    final Object result = ((MethodLifeCycleHandler<?>) lifeCycleHandler).getResponse();
+                    return (ForestResponse) result;
+                }
+                return null;
+            } finally {
+                MdcContextUtils.restore(previousMdc);
             }
-            return null;
         }
     }
 
