@@ -21,15 +21,15 @@
 
 | 上游来源与编号 | 问题摘要 | 本仓 Issue | 落地状态与关键提交 |
 | :--- | :--- | :--- | :--- |
-| GitHub `#196`, `#253`, `#183` / Gitee `#IJOBAW` | OkHttp 升级 `4.12.1`、构建插件现代化、HttpClient 5 演进评估（ADR-0001） | [#1](https://github.com/CodingOX/forest/issues/1) | 已解决（`adc22aca`、`docs/adr/0001-apache-httpclient5-strategy.md`） |
+| GitHub `#196`, `#253`, `#183` / Gitee `#IJOBAW` | OkHttp 升级 `4.12.1`、构建插件现代化、HttpClient 5 演进评估（ADR-0001）与 Boot 2.7 / 4.x 兼容性说明 | [#1](https://github.com/CodingOX/forest/issues/1) | 已解决（`adc22aca`、`a18858c3`、`docs/adr/0001-apache-httpclient5-strategy.md`） |
 | 上游依赖清理（保留 v1.x `Consumer3` 兼容） | 从 `forest-core` 移除未使用的 `hutool-cache` 依赖 | [#2](https://github.com/CodingOX/forest/issues/2) | 已解决（`c27b1a40`） |
 | GitHub `#266`, `#252` | 文件上传中文文件名乱码、单文件上传退回 ASCII、RFC 5987 `filename*` 双写兼容 | [#3](https://github.com/CodingOX/forest/issues/3) | 已解决（`4e8d1647`、`389ef662`） |
-| GitHub `#235` | 异步请求（线程池 / Kotlin 协程 / 异步 SSE）自动透传 SLF4J MDC 上下文 | [#4](https://github.com/CodingOX/forest/issues/4) | 已解决（`16e25cff`） |
-| GitHub `#261` (PR `#262`), `#256`, `#245`, `#254` / Gitee `#IK823V` (`!135`) | OAuth2 `HEADER_NO_PREFIX`、IPv6 字面量 URL、Cookie 解析、ContentType 多参数丢失 | [#5](https://github.com/CodingOX/forest/issues/5) | 已解决（`e804c6eb`） |
-| 本仓基础设施治理 | Surefire 3.5.2 升级、离线测试分组隔离与双并行 CI 门禁 | [#6](https://github.com/CodingOX/forest/issues/6) | 已解决（`05344f70`、`7ad756fa`、`51182d68`、`5e58a169`） |
+| GitHub `#235` | 异步请求（线程池 / Kotlin 协程 / 异步 SSE / `ForestFuture`）自动透传 SLF4J MDC，修复 Kotlin channel 泄漏与 `ForestURL` 无 SLF4J 降级 | [#4](https://github.com/CodingOX/forest/issues/4) | 已解决（`16e25cff`、`6f4fc7b1`） |
+| GitHub `#261` (PR `#262`), `#256`, `#245`, `#254` / Gitee `#IK823V` (`!135`) | OAuth2 `HEADER_NO_PREFIX`、IPv6 字面量 URL 与 host 规范化、Cookie 过期/保留名、ContentType 多参数与非法 charset 回退 | [#5](https://github.com/CodingOX/forest/issues/5) | 已解决（`e804c6eb`、`6f4fc7b1`、`a18858c3`） |
+| 本仓基础设施治理 | Surefire 3.5.2 升级、离线测试分组隔离与双并行 CI 门禁（含 Boot 2.7 与 `forest-spring`） | [#6](https://github.com/CodingOX/forest/issues/6) | 已解决（`05344f70`、`7ad756fa`、`51182d68`、`5e58a169`、`183a1133`、`a35dd909`） |
 | GitHub `#253`, `#217`, `#185` / Gitee `5efaa5b5`, `76dd09ee` | 解除根 POM Boot 2.7 BOM 污染，兼容范围内全量依赖 CVE 治理 | [#9](https://github.com/CodingOX/forest/issues/9) | 已解决（`248c71b2`、`409d4d55`） |
-| 本仓 SSE 契约回归治理 | `ForestSSE.listen()` 非 2xx（401/429/500/最终 3xx）吞错、误入 `onOpen` 与错误流释放 | [#10](https://github.com/CodingOX/forest/issues/10) | 已解决（`d678585e`、`67741aaf`） |
-| 本仓地址优先级治理 / Gitee `!109` (`ea3cd9b7`) | 全局 `base-address-*`、接口级 `@Address` 与 `@BaseRequest(baseURL)` 优先级及 `basePath`/`userInfo` 回退 | [#11](https://github.com/CodingOX/forest/issues/11) | 已解决（`bdc96a4e`、`4c4a5e1f`） |
+| 本仓 SSE 契约回归治理 | `ForestSSE.listen()` 非 2xx（401/429/500/最终 3xx）前置默认成功判定、有界 1 MiB 错误流缓冲与连接释放 | [#10](https://github.com/CodingOX/forest/issues/10) | 已解决（`d678585e`、`67741aaf`、`c5216114`） |
+| 本仓地址优先级治理 / Gitee `!109` (`ea3cd9b7`) | 全局 `base-address-*`、接口级 `@Address` 与 `@BaseRequest(baseURL)` 优先级、`basePath`/`userInfo` 隔离与 Boot 2.7 `TestBinding` 适配 | [#11](https://github.com/CodingOX/forest/issues/11) | 已解决（`bdc96a4e`、`4c4a5e1f`、`a18858c3`、`a35dd909`） |
 | Gitee `#ID5HFP` (`d4d52218`) | OkHttp 后端 `@DataFile` 流式上传防 OOM（`OkHttpStreamingBody`） | [#19](https://github.com/CodingOX/forest/issues/19) | 已解决（`b0bd54b7`） |
 | Gitee `#IDPCOM` (`280a0dd1`), `!113` (`0f0d20ba`) | `DefaultAutoConverter` / `DefaultBinaryConverter` / `ForestJacksonConverter(InputStream)` 忽略 `charset` 乱码 | [#19](https://github.com/CodingOX/forest/issues/19) | 已解决（`b0bd54b7`） |
 | Gitee `#IDFNEV` (`1fcbe366`), `!132` (`889fbc8b`), `!112` (`440c6382`) | `OkHttp3BodyBuilder` 3 处缺陷（`isBlank` 反转、非法 Content-Type 与无界缓存、`"text/pain"` 拼写）+ HttpClient multipart 缺 `boundary` | [#19](https://github.com/CodingOX/forest/issues/19) | 已解决（`b0bd54b7`） |

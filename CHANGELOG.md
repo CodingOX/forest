@@ -14,10 +14,14 @@
 
 ## [1.9.0] - 2026-12-15
 
+### Breaking / Compatibility Notes
+- **OkHttp 最低版本基线由 `3.x` 提升至 `4.x`（推荐 `4.12.1`）**：`OkHttp3BodyBuilder` / `OkHttpStreamingBody` / `OkHttp3Executor` 已全面迁移至 OkHttp 4 API。若下游工程使用 **Spring Boot ≤ 2.6** 或自行锁定 `okhttp:3.x`（如 `3.14.9`），使用 `okhttp3` 后端将在运行期抛出 `NoSuchMethodError`；请升级至 **Spring Boot 2.7+ / OkHttp 4.x+**，或在 `forest.backend=httpclient` 下排除 `okhttp` 依赖。
+- **Spring Boot 2.7 下游安全提示**：由于 Maven 3 不会向下游传递依赖包自身的 `<dependencyManagement>`，继承 `spring-boot-starter-parent:2.7.x` 或导入 `spring-boot-dependencies:2.7.x` BOM 的项目默认会解析到 `okhttp:4.9.3`（携带 `okio:2.8.0`，含 CVE-2023-3635）与 `kotlin:1.6.21`。`forest-core` 运行期兼容 `4.9.3–4.12.x`，但**建议 Boot 2.7 业务根 POM 显式覆盖 `<okhttp.version>4.12.1</okhttp.version>`（及 `<kotlin.version>1.9.25</kotlin.version>`）**以消除 `okio` CVE。
+
 ### Security
 - **升级底层 OkHttp 引擎至 `4.12.1` 并现代化构建插件，同时沉淀 Apache HttpClient 5 架构决策记录（#1，ADR-0001）**
-  - 将 OkHttp 升级至 `4.12.1`（对齐 `okio:3.6.0` 与 `kotlin-bom:1.9.25`），消除历史 CVE 与证书兼容性问题；在 Boot 2 / Boot 3 Starter 中先于 Spring Boot BOM 显式锁定 `okhttp-bom:4.12.1`、`okio:3.6.0` 与 `kotlin-bom:1.9.25`，并清理 `HttpclientMultipartFileBody` 残留的 `okio` 未使用引用。
-  - 在 `docs/adr/0001-apache-httpclient5-strategy.md` 记录 v1.9.0 保留 Apache HttpClient `4.5.14` 零破坏兼容、v2.0.0 优先落地 JDK 原生 `java.net.http.HttpClient`（#8）并按需以独立 SPI 模块提供 HC5 的架构决策。
+  - 将 `forest-core` 依赖的 OkHttp 升级至 `4.12.1`（自动携带无 CVE-2023-3635 的 `okio:3.6.0`，对齐 `kotlin-bom:1.9.25`），消除历史 CVE 与证书兼容性问题；清理 `HttpclientMultipartFileBody` 残留的 `okio` 未使用引用，并在 `forest-core` 保持不直连 `okio` 以便纯 Java 排除 `okhttp` 后零 `okio`/`kotlin` 残留。
+  - 在 `docs/adr/0001-apache-httpclient5-strategy.md` 记录 v1.9.0 保留 Apache HttpClient `4.5.14` 公开 API 兼容、v2.0.0 优先落地 JDK 原生 `java.net.http.HttpClient`（#8）并按需以独立 SPI 模块提供 HC5 的架构决策。
   - 升级 Maven 构建插件（`maven-compiler-plugin:3.14.1`、`maven-jar-plugin:3.4.2`、`maven-source-plugin:3.3.1`、`maven-deploy-plugin:3.1.4`、`flatten-maven-plugin:1.6.0`）并对齐 `example-chatgpt` 的 `fastjson` 至 `1.2.84`。
 - **兼容范围内升级安全依赖、修复已知 CVE 与根 POM/BOM 传递污染（#9）**
   - **解除根 POM 的 Spring Boot 2.7 BOM 全局污染**：移除根 `pom.xml` 对 `spring-boot-dependencies:2.7.18` 的全局导入，由 `forest-spring-boot-starter` 与 `forest-spring-boot3-starter` 各自导入对应版本 BOM（Boot 3 升级至 `3.5.16`，告别已 EOL 的 `3.1.4`），彻底消除下游模块被反向降级 `json-path` 至 `2.7.0`（CVE-2023-51074）及 `forest-spring-boot3-starter` 混入 Boot 2.7 / Spring 5.3 / `snakeyaml:1.30` 的缺陷。
@@ -29,13 +33,14 @@
 
 ### Added
 - **支持异步请求自动透传 SLF4J MDC 上下文（#4，上游 #235）**
-  - 新增 `MdcContextUtils`，在 `AsyncHttpExecutor`、`KotlinCoroutineHttpExecutor` 与 `ForestSSE.asyncListen` 全路径捕获提交线程的 SLF4J MDC 上下文并在执行线程恢复与清理（兼顾线程池复用、无 SLF4J 依赖降级与 `CallerRunsPolicy` 同步回退）。
+  - 新增 `MdcContextUtils`（首次 `LinkageError` 熔断降级），在 `AsyncHttpExecutor`、`KotlinCoroutineHttpExecutor`、`ForestSSE.asyncListen`、`ForestFuture.toCompletableFuture` 与 `MethodLifeCycleHandler` 异步路径捕获提交线程的 SLF4J MDC 上下文并在执行线程恢复与清理（兼顾线程池复用、无 SLF4J 依赖降级与 `CallerRunsPolicy` 同步回退）。
+  - 同步将 `ForestURL` 由直接静态引用 `org.slf4j.LoggerFactory` 切换为 `ForestLogger`（新增向后兼容的 `default warn(...)`），确保无 SLF4J 类路径环境下端到端平滑降级至 JDK 日志；并修复 `KotlinCoroutineHttpExecutor` DCL 锁对象与异常路径未在 `finally` 归还 channel 名额导致挂起的问题。
 - **新增 OAuth2 `TokenAt.HEADER_NO_PREFIX` 与 IPv6 字面量 URL 完整支持（#5，上游 #261 / PR #262 / #256）**
-  - 支持将 OAuth2 Token 无前缀直接写入 `Authorization` 或自定义请求头；`URLUtils`、`MappingURLTemplate` 与 `ForestURL` 完整支持 `[::1]` / `[2001:db8::1]:8080` 等 IPv6 字面量地址解析与序列化。
+  - 支持将 OAuth2 Token 无前缀直接写入 `Authorization` 或自定义请求头；`URLUtils`、`MappingURLTemplate` 与 `ForestURL` 完整支持 `[::1]` / `[2001:db8::1]:8080` 等 IPv6 字面量地址解析与序列化，统一规范化 `host` 为 `[::1]` 共享路由，并拒绝未闭合方括号、安全降级无协议非法端口。
 - **升级 `maven-surefire-plugin` 至 `3.5.2` 并建立离线单测门禁（#6）**
   - 根 `pom.xml` 升级 `maven-surefire-plugin`（`2.18.1` → `3.5.2`）并显式绑定 `surefire-junit47`，杜绝子模块传递引入 JUnit Platform 时静默执行 0 条 JUnit 4 用例的假绿灯问题；移除 `forest-spring-boot-starter/pom.xml` 中重复锁死的 `2.18.1` 配置。
   - 在 `forest-mock` 新增 `OnlineTest` 分组标记，配合 JUnit 4 `@Category(OnlineTest.class)` 与 `${surefire.excludedGroups}` 自动隔离 Boot 2 / Boot 3 / Solon 中依赖公网的历史测试（`Test0`/`Test1`/`Test2`/`SSLTest`/`SSLTest2`/`TestConverterBeanListener`/`DemoTest`）。
-  - 扩展 `.github/workflows/ci.yml` 为 `core-offline-tests` 与 `ecosystem-offline-tests` 双并行 Job，覆盖 `forest-core` 全量离线测试与 `forest-jaxb`/`forest-jakarta-xml`/`forest-reactor`/`forest-spring-boot3-test`/`forest-solon-plugin` 离线套件。
+  - 扩展 `.github/workflows/ci.yml` 为 `core-offline-tests` 与 `ecosystem-offline-tests` 双并行 Job，覆盖 `forest-core` 全量离线测试与 `forest-jaxb`/`forest-jakarta-xml`/`forest-reactor`/`forest-spring`/`forest-spring-boot-test`/`forest-spring-boot3-test`/`forest-solon-plugin` 离线套件。
 - **新增高性价比核心单元测试套件（`forest-core` / `forest-spring` / `forest-spring-boot3-test`）**
   - `TestBackendContract`（42 用例）、`TestSSEProtocolEdgeCases`（30 用例）、`TestConcurrencySafety`（4 用例）、`TestOkHttp4Compatibility`、`TestIssue5Fixes`、`TestAsyncMdcPropagation`、`TestRelease190UpstreamFixes`、`ClientFactoryBeanRoleTest`、`TestForestScannerRegisterIsolation`。
 
@@ -65,16 +70,16 @@
   - `ClientFactoryBeanUtils` 为代理 `FactoryBean` 标记 `BeanDefinition.ROLE_INFRASTRUCTURE`；新增 `ForestConfiguration.createNewConfiguration(id)` 并在 Boot 2 / Boot 3 `ForestBeanRegister` 中使用，保证同 JVM 多上下文配置独立。
   - Boot 2 / Boot 3 `ForestScannerRegister` 改为按 `BeanDefinitionRegistry` 隔离扫描配置，同上下文内多个 `@ForestScan` 累加且不被官方 `ForestAutoConfiguration` 的默认包覆盖，同时保留静态访问方法维持 v1.x 向后兼容。
 - **修复 Cookie 解析/多值透传与 `ContentType` 多参数解析缺陷（#5，上游 #245 / #254）**
-  - 完善 `ForestCookie` 属性解析与 `ForestHeaderMap` 合并行为；修复 `ContentType` 构造器仅读取首个分号参数导致后续 `charset` 与子类型丢失的问题。
+  - 完善 `ForestCookie` 属性解析（按 RFC 6265 将 `Max-Age <= 0` 与过期 `Expires` 设为 `Duration.ZERO` 立即过期）与 `ForestHeaderMap` 合并/清理（`clear()` 同步重置 `cookieHeader`）；`ForestCookies.parse` 仅在具备明确 `Set-Cookie` 特征时剥离首段后保留属性（保留常规 `path=`/`version=` 等合法 Cookie）并单条跳过非法名；修复 `ContentType` 构造器仅读取首个分号参数导致后续 `charset` 与子类型丢失，且非法 `charset` 安全回退至 `defaultCharset`。
 - **修复 `ForestSSE.listen()` 在服务端返回非 2xx（如 401/429/500、最终 304 / 未跟随 302）时吞错、误入 `onOpen` 与错误流未释放的缺陷（#10）**
-  - 当 `response.isError()` 为 `true` 时，将 SSE 状态置为 `CLOSED` 并终止后续 `doOnOpen` 与流解析：已注册 `onError` 时在结束前关闭响应释放底层连接（不重复触发 `onError`）；未注册 `onError` 时先安全缓冲常规错误体字节并关闭底层连接，再显式抛出 `ForestNetworkException`（既释放连接池又保留 `ex.getResponse().readAsString()` 可读）。
-  - 在重定向完成后、未配置请求级/全局 `successWhen` 的默认路径下，对最终非 2xx（如 `304` 或关闭自动重定向后的 `302`）同步阻断 `doOnOpen`、按约定触发单次 `onError` 或抛出 `ForestNetworkException` 并释放连接；正常 `302 -> 200` 重定向（含重试配置）与自定义 `successWhen` 保持完全兼容。
-  - 在 `TestSSEProtocolEdgeCases` 补充双后端单连接池错误释放、429/401/304/302、重定向与自定义 `successWhen` 回归测试。
+  - 在未配置请求级/全局 `successWhen` 时前置注入 SSE 默认成功条件（接受 2xx 与可跟随的 3xx 重定向，排除 304），使生命周期回调与监听入口保持单一真源，彻底避免最终 304 / 未跟随 302 先触发 `onSuccess` 再触发 `onError`；正常 `302 -> 200` 重定向（含重试配置）与自定义 `successWhen` 保持完全兼容。
+  - 禁止 `MethodLifeCycleHandler` 在流式/SSE 错误分支提前调用 `response.getResult()` 全量消费错误流；新增 `ForestResponse.bufferBytesUpTo(1 MiB)`（HttpClient / OkHttp3 双后端均支持定长与 chunked 有界读取，超限直接中止关闭不排空），确保未注册 `onError` 时既保留常规错误体可读又不 OOM/不阻塞，并及时释放底层连接。
+  - 在 `TestSSEProtocolEdgeCases` 补充独立单连接池（含 OkHttp3 `ConnectionPool` 零活跃泄漏断言）、超限固定/chunked 错误体、429/401/304/302 零 `onSuccess`、重定向与自定义 `successWhen` 回归测试（48 用例）。
 - **修复全局 `forest.base-address-*` 与接口级 `@Address` 覆盖 `@BaseRequest(baseURL)` 优先级的缺陷（#11）**
   - `ForestMethod#makeRequest` 将全局 `configuration.getBaseAddress()` 与 `configuration.getBaseAddressSource()` 写入低优先级 `baseAddress`（而非高优先级 `address`）。
   - `ForestMethod#processMethodAnnotations` 为接口类级与方法级注解分别写入 `__base__` 标记，使 `AddressLifeCycle#isBaseInterceptor` 真实生效，确立 `方法级 @Address > 接口级 @BaseRequest(baseURL) > 接口级 @Address > 全局 baseAddress` 的完整优先级。
-  - `ForestURL#getPort` 仅在请求同时显式声明 `scheme` 与 `host` 时才按协议默认端口短路，修复仅调用 `url.setScheme(...)` 时误将继承自 `baseAddress` 的端口重置为 80/443 的问题，并在 `setBaseAddress` 中触发 URL 重建；同步修复 `ForestURL#normalizeBasePath()` 与 `ForestURL/ForestDynamicURL#getUserInfo()` 对 `baseAddress` 的回退读取及完整 URL / `@BaseRequest(baseURL)` 覆盖 `baseAddress` 时的路径与用户信息隔离。
-  - 恢复 `forest-spring-boot-test`、`forest-spring-boot3-test` 与 `forest-solon-plugin` 中 `TestAddress` / `TestAddressSource` 全部通过，并移除 CI 中对 `TestAddress` 的临时排除。
+  - `ForestURL#getPort` 仅在请求同时显式声明 `scheme` 与 `host` 时才按协议默认端口短路，修复仅调用 `url.setScheme(...)` 时误将继承自 `baseAddress` 的端口重置为 80/443 的问题，并在 `setBaseAddress` 中触发 URL 重建；同步修复 `ForestURL#normalizeBasePath()` 与 `ForestURL/ForestDynamicURL#getUserInfo()` 对 `baseAddress` 的回退读取、完整 URL / `@BaseRequest(baseURL)` 覆盖 `baseAddress` 时的路径与用户信息隔离，以及 `ForestDynamicURL` 方法级 `@Address` 覆盖 `host` 时不向新主机泄露模板旧 `userInfo` 凭据。
+  - 恢复 `forest-spring-boot-test`（含 `TestBinding`）、`forest-spring-boot3-test` 与 `forest-solon-plugin` 中 `TestAddress` / `TestAddressSource` 全部通过，并移除 CI 中对 `TestAddress` 的临时排除。
 - **修复 `ForestResponse.redirectionRequest()` 在 3xx 响应缺少 `Location` 头时提前关闭流的问题**
   - 先校验存在有效 `Location` 再进入重定向移交与 `close()`，避免无 `Location` 的 307/308 退回普通流式响应时无法读取，并在双后端补充字符串与流式回归测试。
 - **收紧 `ForestFastjson2Converter`（及 `ForestJacksonConverter`）提取 `Lazy` 属性的反射范围**

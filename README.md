@@ -82,7 +82,7 @@ Forest 是一个高层、极简的声明式 Java HTTP 客户端框架。相比�
 | Artifact ID | 适用场景 | 最低 JDK |
 | :--- | :--- | :--- |
 | `forest-spring-boot3-starter` | Spring Boot 3.x 应用自动装配（推荐） | JDK 17+ |
-| `forest-spring-boot-starter` | Spring Boot 2.x 应用自动装配 | JDK 8+ |
+| `forest-spring-boot-starter` | Spring Boot 2.7.x 应用自动装配 | JDK 8+ |
 | `forest-core` | 非 Spring 环境或纯编程式 / 声明式核心库 | JDK 8+ |
 | `forest-spring` | 原生 Spring Framework 集成 | JDK 8+ |
 | `forest-solon-plugin` | Solon 3.x 插件集成 | JDK 8+ |
@@ -123,7 +123,7 @@ Forest 是一个高层、极简的声明式 Java HTTP 客户端框架。相比�
 </dependency>
 ```
 
-**Spring Boot 2.x（JDK 8+）：**
+**Spring Boot 2.7.x（JDK 8+）：**
 
 ```xml
 <dependency>
@@ -132,6 +132,9 @@ Forest 是一个高层、极简的声明式 Java HTTP 客户端框架。相比�
     <version>1.9.0</version>
 </dependency>
 ```
+
+> [!IMPORTANT]
+> v1.9.0 将 `okhttp3` 后端基线升级至 **OkHttp 4.x+**（不再兼容 Spring Boot ≤ 2.6 默认的 OkHttp 3.14.9；若需继续使用旧版 Boot 可切换至 `httpclient` 后端并排除 `okhttp`）。使用 `spring-boot-starter-parent:2.7.x` 或 `spring-boot-dependencies:2.7.x` BOM 的项目，建议在业务根 POM 中显式覆盖 `<okhttp.version>4.12.1</okhttp.version>`（及 `<kotlin.version>1.9.25</kotlin.version>`）以引入无 CVE-2023-3635 的 `okio:3.6.0`。
 
 ### 第二步：创建一个 `interface`
 
