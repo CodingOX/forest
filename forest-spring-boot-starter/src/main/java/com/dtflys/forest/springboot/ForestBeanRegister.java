@@ -143,7 +143,7 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRe
                 .addPropertyValue("sslProtocol", forestConfigurationProperties.getSslProtocol())
                 .addPropertyValue("variables", forestConfigurationProperties.getVariables())
                 .setLazyInit(false)
-                .setFactoryMethod("configuration")
+                .setFactoryMethod("createNewConfiguration")
                 .setRole(BeanDefinition.ROLE_INFRASTRUCTURE)
                 .addConstructorArgValue(id);
 
@@ -294,10 +294,9 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRe
     }
 
     public ClassPathClientScanner registerScanner() {
-        List<String> basePackages = ForestScannerRegister.getBasePackages();
-        String configurationId = ForestScannerRegister.getConfigurationId();
-
         BeanDefinitionRegistry registry = (BeanDefinitionRegistry) applicationContext.getBeanFactory();
+        List<String> basePackages = ForestScannerRegister.getBasePackages(registry);
+        String configurationId = ForestScannerRegister.getConfigurationId(registry);
 
         ClassPathClientScanner scanner = new ClassPathClientScanner(configurationId, registry);
         // this check is needed in Spring 3.1
