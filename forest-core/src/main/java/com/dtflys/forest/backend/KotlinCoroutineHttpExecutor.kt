@@ -37,10 +37,14 @@ class KotlinCoroutineHttpExecutor (
     override fun getRequest(): ForestRequest<Any> = syncExecutor.request
 
     override fun execute(lifeCycleHandler: LifeCycleHandler?) {
-        if (channel == null) {
-            synchronized(this) {
-                if (channel == null) {
-                    channel = Channel(configuration.maxAsyncQueueSize ?: DEFAULT_MAX_COROUTINE_SIZE)
+        var activeChannel = channel
+        if (activeChannel == null) {
+            // 与 companion 的 @Synchronized 保持同一把锁，结合 @Volatile 修复 DCL 并发初始化
+            synchronized(Companion) {
+                activeChannel = channel
+                if (activeChannel == null) {
+                    activeChannel = Channel(configuration.maxAsyncQueueSize ?: DEFAULT_MAX_COROUTINE_SIZE)
+                    channel = activeChannel
                 }
             }
         }
@@ -49,7 +53,7 @@ class KotlinCoroutineHttpExecutor (
         val forestFuture: ForestFuture<Any> = ForestFuture(request, future)
         handler.handleFuture(request, forestFuture)
 
-        channel?.runBlock {
+        activeChannel?.runBlock {
             val previousMdc = MdcContextUtils.apply(capturedMdc)
             try {
                 syncExecutor.execute(lifeCycleHandler)
@@ -58,8 +62,8 @@ class KotlinCoroutineHttpExecutor (
                 } else null
                 future.complete(res)
             } catch (ex: Throwable) {
+                // 异常通过 future 向上传递，不再二次抛给 Dispatchers.IO 未捕获异常处理器
                 future.completeExceptionally(ex)
-                throw ex
             } finally {
                 MdcContextUtils.restore(previousMdc)
             }
@@ -78,6 +82,7 @@ class KotlinCoroutineHttpExecutor (
 
         const val DEFAULT_MAX_COROUTINE_SIZE = 200
 
+        @Volatile
         var channel: Channel<Any>? = null
 
         /**
@@ -108,8 +113,12 @@ fun Channel<Any>.runBlock(block: suspend CoroutineScope.() -> Unit) {
     CoroutineScope(Dispatchers.Unconfined).launch {
         send(0)
         CoroutineScope(Dispatchers.IO).launch {
-            block()
-            receive()
+            try {
+                block()
+            } finally {
+                // 无论业务/回调是否抛出异常，必须归还 channel 并发名额，防止累积耗尽后永久挂起
+                receive()
+            }
         }
     }
 }

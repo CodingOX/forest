@@ -27,6 +27,7 @@ package com.dtflys.forest.http;
 import com.dtflys.forest.Forest;
 import com.dtflys.forest.config.ForestConfiguration;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
+import com.dtflys.forest.logging.ForestLogger;
 import com.dtflys.forest.mapping.MappingListener;
 import com.dtflys.forest.mapping.MappingTemplate;
 import com.dtflys.forest.mapping.MappingURLTemplate;
@@ -34,8 +35,6 @@ import com.dtflys.forest.reflection.BasicVariable;
 import com.dtflys.forest.reflection.ForestVariable;
 import com.dtflys.forest.utils.StringUtils;
 import com.dtflys.forest.utils.URLUtils;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.net.MalformedURLException;
 import java.net.URI;
@@ -50,7 +49,8 @@ import java.net.URL;
  */
 public class ForestURL implements MappingListener {
 
-    private final static Logger log = LoggerFactory.getLogger(ForestURL.class);
+    // 统一使用 ForestLogger 替代直接静态引用 org.slf4j.LoggerFactory，确保无 SLF4J 依赖环境下可平滑降级至 JDK 日志
+    private final static ForestLogger log = ForestLogger.getLogger(ForestURL.class);
 
     protected volatile ForestRequest request;
 
@@ -362,11 +362,18 @@ public class ForestURL implements MappingListener {
     }
 
 
+    protected static String normalizeHost(String hostStr) {
+        if (hostStr != null && hostStr.indexOf(':') >= 0) {
+            return URLUtils.formatHostForAuthority(hostStr);
+        }
+        return hostStr;
+    }
+
     protected String getHost(String host) {
         if (StringUtils.isEmpty(host) && address != null) {
-            return address.getHost();
+            return normalizeHost(address.getHost());
         }
-        return host;
+        return normalizeHost(host);
     }
 
     public String getHost() {
@@ -375,25 +382,25 @@ public class ForestURL implements MappingListener {
             return hostStr;
         }
         if (address != null) {
-            final String addressHost = address.getHost();
+            final String addressHost = normalizeHost(address.getHost());
             if (StringUtils.isNotEmpty(addressHost)) {
                 return addressHost;
             }
         }
         if (baseURL != null) {
-            final String baseHost = baseURL.getHost();
+            final String baseHost = normalizeHost(baseURL.getHost());
             if (StringUtils.isNotEmpty(baseHost)) {
                 return baseHost;
             }
         }
         if (baseAddress != null) {
-            final String baseAddressHost = baseAddress.getHost();
+            final String baseAddressHost = normalizeHost(baseAddress.getHost());
             if (StringUtils.isNotEmpty(baseAddressHost)) {
                 return baseAddressHost;
             }
         }
         if (mergedURL != null) {
-            return mergedURL.getHost();
+            return normalizeHost(mergedURL.getHost());
         }
         return hostStr;
     }
@@ -402,12 +409,12 @@ public class ForestURL implements MappingListener {
         if (StringUtils.isBlank(host)) {
             return this;
         }
-        final String hostStr = host.trim();
+        String hostStr = host.trim();
         if (hostStr.endsWith("/")) {
-            this.host = ForestVariable.create(hostStr.substring(0, hostStr.lastIndexOf("/")));
-        } else {
-            this.host = ForestVariable.create(hostStr);
+            hostStr = hostStr.substring(0, hostStr.lastIndexOf("/"));
         }
+        // 统一将裸 IPv6 地址规范化为带方括号形式（如 ::1 -> [::1]），确保路由/连接池 Key 一致
+        this.host = ForestVariable.create(normalizeHost(hostStr));
         needUrlRegenerate();
         return this;
     }

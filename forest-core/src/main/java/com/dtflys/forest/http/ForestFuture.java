@@ -1,6 +1,7 @@
 package com.dtflys.forest.http;
 
 import com.dtflys.forest.exceptions.ForestRuntimeException;
+import com.dtflys.forest.logging.MdcContextUtils;
 import com.dtflys.forest.utils.TypeReference;
 import org.jetbrains.annotations.NotNull;
 
@@ -96,18 +97,18 @@ public class ForestFuture<T> extends ResultGetter implements Future<T> {
     }
     
     public CompletableFuture<T> toCompletableFuture() {
-        return CompletableFuture.supplyAsync(() -> await().getResult());
+        return CompletableFuture.supplyAsync(MdcContextUtils.wrapSupplier(() -> await().getResult()));
     }
 
     public <R> CompletableFuture<R> toCompletableFuture(Class<R> clazz) {
         if (ForestResponse.class.isAssignableFrom(clazz)) {
             return (CompletableFuture<R>) future;
         }
-        return CompletableFuture.supplyAsync(() -> await().get(clazz));
+        return CompletableFuture.supplyAsync(MdcContextUtils.wrapSupplier(() -> await().get(clazz)));
     }
 
     public <R> CompletableFuture<R> toCompletableFuture(Type type) {
-        return CompletableFuture.supplyAsync(() -> await().get(type));
+        return CompletableFuture.supplyAsync(MdcContextUtils.wrapSupplier(() -> await().get(type)));
     }
 
 }
