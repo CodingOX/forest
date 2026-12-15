@@ -10,6 +10,7 @@ import com.dtflys.forest.exceptions.ForestNetworkException;
 import com.dtflys.forest.exceptions.ForestRetryException;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.handler.LifeCycleHandler;
+import com.dtflys.forest.http.ForestCookies;
 import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.ForestResponse;
 import com.dtflys.forest.http.ForestResponseFactory;
@@ -191,12 +192,15 @@ public class SyncHttpclientRequestSender extends AbstractHttpclientRequestSender
                 return false;
             }
 
-            // 有效 3xx 自动重定向：先在 redirectionRequest() 中关闭旧响应并立即释放当前池槽，再执行下一跳，杜绝单槽位重定向死锁
+            // 有效 3xx 自动重定向：先在 redirectionRequest() 中关闭旧响应并立即释放当前池槽，再保存本跳 Set-Cookie 并执行下一跳
             if (request.isAutoRedirection() && response.isRedirection()) {
                 final ForestRequest redirectionRequest = response.redirectionRequest();
                 if (redirectionRequest != null) {
                     redirected = true;
                     slot.release();
+                    if (!response.getCookies().isEmpty()) {
+                        lifeCycleHandler.handleSaveCookie(request, new ForestCookies(response.getCookies()));
+                    }
                     redirectionRequest.execute(request.getBackend(), lifeCycleHandler);
                     return false;
                 }

@@ -319,8 +319,8 @@ public class ForestURL implements MappingListener {
             }
         }
         if (mergedURL != null) {
-            mergedURL.ssl = ssl;
-            final String mergedScheme = mergedURL.getSchemeWithoutBaseURL();
+            // 递归解析合并链上已生效的协议，且不再用子相对 URL 的 ssl 标志覆写 mergedURL.ssl
+            final String mergedScheme = mergedURL.getScheme();
             if (StringUtils.isNotEmpty(mergedScheme)) {
                 return normalizeScheme(mergedScheme);
             }
@@ -506,7 +506,8 @@ public class ForestURL implements MappingListener {
             }
         }
         if (mergedURL != null) {
-            final Integer mergedPort = mergedURL.getPortWithoutBaseURL();
+            // 递归解析合并链上已生效的端口，避免多跳相对路径重定向在第二跳丢失非默认端口
+            final int mergedPort = mergedURL.getPort();
             if (URLUtils.isNotNonePort(mergedPort)) {
                 return normalizePort(mergedPort, ssl);
             }
@@ -937,7 +938,7 @@ public class ForestURL implements MappingListener {
 //        ForestVariable newPath = this.path == null ? url.path : this.path;
 //        ForestVariable newRef = this.ref == null ? url.ref : this.ref;
 //        return new ForestURL(newSchema, newUserInfo, newHost, newPort, newPath, newRef);
-        url.mergedURL = null;
+        // 保留原 url.mergedURL 链不被破坏，确保多跳相对 URL 合并仍可追溯上游端口与协议
         final ForestURL newURL = new ForestURL(url, this.scheme, this.userInfo, this.host, this.port, this.path, this.ref);
         newURL.query = this.query;
         return newURL;
@@ -1112,7 +1113,7 @@ public class ForestURL implements MappingListener {
     public ForestURL clone(ForestRequest newRequest) {
         ForestURL clone = new ForestURL();
         clone.request = newRequest;
-        clone.mergedURL = mergedURL == null ? null : this.mergedURL;
+        clone.mergedURL = mergedURL == null ? null : mergedURL.clone(newRequest);
         clone.baseURL = baseURL == null ? null : baseURL.clone(newRequest);
         clone.address = address;
         clone.baseAddress = baseAddress;
@@ -1122,6 +1123,9 @@ public class ForestURL implements MappingListener {
         clone.port = port;
         clone.userInfo = userInfo;
         clone.basePath = basePath;
+        clone.path = path;
+        clone.ref = ref;
+        clone.ssl = ssl;
         return clone;
     }
 }

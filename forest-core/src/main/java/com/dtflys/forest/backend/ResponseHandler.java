@@ -1,6 +1,7 @@
 package com.dtflys.forest.backend;
 
 
+import com.dtflys.forest.http.ForestCookies;
 import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.ForestResponse;
 import com.dtflys.forest.http.ForestResponseFactory;
@@ -35,6 +36,10 @@ public abstract class ResponseHandler<R> {
             // 进行重定向；无 Location 头时跳过重定向并按普通响应处理，避免 NPE
             final ForestRequest redirectionRequest = response.redirectionRequest();
             if (redirectionRequest != null) {
+                // 自动重定向前先保存当前 3xx 响应下发的 Set-Cookie，确保下一跳 handleLoadCookie 可立即携带
+                if (!response.getCookies().isEmpty()) {
+                    lifeCycleHandler.handleSaveCookie(request, new ForestCookies(response.getCookies()));
+                }
                 return redirectionRequest.execute(request.getBackend(), lifeCycleHandler);
             }
         }

@@ -366,6 +366,23 @@ public class ForestHeaderMap implements Map<String, String>, Cloneable {
      * @param header 请求头对象
      */
     public void addHeader(ForestHeader header) {
+        if (header instanceof ForestCookieHeader) {
+            final ForestCookieHeader incoming = (ForestCookieHeader) header;
+            if (this.cookieHeader == null) {
+                this.cookieHeader = incoming;
+                headers.add(incoming);
+            } else if (this.cookieHeader == incoming) {
+                // 兼容 addCookie 先赋值 cookieHeader 再调 addHeader(cookieHeader) 的调用顺序，避免自合并漏入表
+                if (!headers.contains(incoming)) {
+                    headers.add(incoming);
+                }
+            } else {
+                for (ForestCookie cookie : incoming.getCookies()) {
+                    this.cookieHeader.addCookie(cookie, false);
+                }
+            }
+            return;
+        }
         headers.add(header);
     }
 
@@ -546,5 +563,30 @@ public class ForestHeaderMap implements Map<String, String>, Cloneable {
             newHeaderMap.requestCookies.add(cookie);
         }
         return newHeaderMap;
+    }
+
+    /**
+     * 在重定向目标 URL 确定后过滤当前 HeaderMap 中的 Cookie（含结构化 {@link ForestCookieHeader} 与非结构化 {@code Cookie} 头）
+     */
+    public void filterCookiesForRedirect(ForestURL originUrl, ForestURL targetUrl) {
+        if (cookieHeader != null) {
+            final boolean hasRemaining = cookieHeader.filterForRedirect(originUrl, targetUrl);
+            if (!hasRemaining) {
+                headers.remove(cookieHeader);
+                cookieHeader = null;
+            }
+        }
+        final String originHost = originUrl != null ? originUrl.getHost() : null;
+        final String targetHost = targetUrl != null ? targetUrl.getHost() : null;
+        final boolean sameHost = originHost != null && targetHost != null && originHost.equalsIgnoreCase(targetHost);
+        if (!sameHost) {
+            // 跨主机重定向时同步清除非结构化 SimpleHeader / LazyHeader 形式的 Cookie 头，避免凭据泄漏
+            for (int i = headers.size() - 1; i >= 0; i--) {
+                final ForestHeader header = headers.get(i);
+                if (!(header instanceof ForestCookieHeader) && "Cookie".equalsIgnoreCase(header.getName())) {
+                    headers.remove(i);
+                }
+            }
+        }
     }
 }

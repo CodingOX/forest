@@ -97,11 +97,14 @@ public class ForestCookieHeader extends SimpleHeader {
      * @return {@link ForestCookie}对象实例
      */
     public ForestCookie removeCookie(ForestCookie cookie) {
+        if (cookie == null || cookie.getName() == null) {
+            return null;
+        }
         final Map<String, ForestCookie> map = getCookieMap(cookie.getPath());
         if (map == null) {
             return null;
         }
-        return map.remove(cookie);
+        return map.remove(cookie.getName().toLowerCase());
     }
 
     /**
@@ -192,6 +195,65 @@ public class ForestCookieHeader extends SimpleHeader {
             }
         }
         return builder.toString();
+    }
+
+    /**
+     * 深克隆 Cookie 头及其内部所有 {@link ForestCookie}，避免回退为 {@code SimpleHeader("Cookie", null)}
+     */
+    @Override
+    public ForestCookieHeader clone(ForestHeaderMap headerMap) {
+        final ForestCookieHeader cloned = new ForestCookieHeader(headerMap.hasURL);
+        for (ForestCookie cookie : getCookies()) {
+            if (cookie != null) {
+                cloned.addCookie(cookie.clone(), false);
+            }
+        }
+        return cloned;
+    }
+
+    /**
+     * 按重定向目标 URL 过滤当前 Cookie 集合：
+     * <ul>
+     *     <li>已过期的持久化 Cookie 丢弃；</li>
+     *     <li>无显式 {@code domain} 的手加 Cookie 仅在同主机名时保留（按 RFC 6265 允许同主机不同端口），同时校验协议降级与路径；</li>
+     *     <li>有显式 {@code domain} 的 Cookie 须满足 {@link ForestCookie#matchURL(ForestURL)}（含 {@code hostOnly}、{@code Secure} 与 {@code Path}）。</li>
+     * </ul>
+     *
+     * @param originUrl 重定向前源请求 URL
+     * @param targetUrl 重定向后目标请求 URL
+     * @return {@code true}: 过滤后仍有保留的 Cookie；{@code false}: 已全部过滤为空
+     */
+    public boolean filterForRedirect(ForestURL originUrl, ForestURL targetUrl) {
+        final Date now = new Date();
+        final String originHost = originUrl != null ? originUrl.getHost() : null;
+        final String targetHost = targetUrl != null ? targetUrl.getHost() : null;
+        final boolean sameHost = originHost != null && targetHost != null && originHost.equalsIgnoreCase(targetHost);
+        final java.util.Iterator<Map.Entry<String, Map<String, ForestCookie>>> pathIt = cookies.entrySet().iterator();
+        while (pathIt.hasNext()) {
+            final Map<String, ForestCookie> map = pathIt.next().getValue();
+            final java.util.Iterator<Map.Entry<String, ForestCookie>> cookieIt = map.entrySet().iterator();
+            while (cookieIt.hasNext()) {
+                final ForestCookie cookie = cookieIt.next().getValue();
+                boolean keep = cookie != null;
+                if (keep && cookie.isPersistent() && cookie.isExpired(now)) {
+                    keep = false;
+                }
+                if (keep && targetUrl != null) {
+                    if (cookie.getDomain() == null) {
+                        keep = sameHost && cookie.matchURL(targetUrl);
+                    } else {
+                        keep = cookie.matchURL(targetUrl);
+                    }
+                }
+                if (!keep) {
+                    cookieIt.remove();
+                }
+            }
+            if (map.isEmpty()) {
+                pathIt.remove();
+            }
+        }
+        return !cookies.isEmpty();
     }
 
 }

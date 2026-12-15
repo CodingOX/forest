@@ -261,7 +261,7 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
     public ForestDynamicURL clone(ForestRequest newRequest) {
         ForestDynamicURL clone = new ForestDynamicURL(template);
         clone.request = newRequest;
-        clone.mergedURL = mergedURL == null ? null : this.mergedURL;
+        clone.mergedURL = mergedURL == null ? null : mergedURL.clone(newRequest);
         clone.baseURL = baseURL == null ? null : baseURL.clone(newRequest);
         clone.address = address;
         clone.baseAddress = baseAddress;
@@ -271,6 +271,9 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
         clone.port = port;
         clone.userInfo = userInfo;
         clone.basePath = basePath;
+        clone.path = path;
+        clone.ref = ref;
+        clone.ssl = ssl;
         clone.clear();
         return clone;
 

@@ -89,7 +89,10 @@ public class MemoryCookieStorage implements ForestCookieStorage {
     
     private List<ConcurrentLinkedDeque<ForestCookie>> getCookieSetsByURL(ForestURL url) {
         List<ConcurrentLinkedDeque<ForestCookie>> result = new ArrayList<>();
-        final String domain = url.getHost();
+        final String domain = url != null ? url.getHost() : null;
+        if (domain == null || domain.isEmpty()) {
+            return result;
+        }
         final String[] fragments = domain.split("\\.");
         if (fragments.length == 1 && Character.isLetter(domain.charAt(0))) {
             final ConcurrentLinkedDeque<ForestCookie> cookieSet = getCookieSetByDomainFragments(fragments, 0);
@@ -102,6 +105,12 @@ public class MemoryCookieStorage implements ForestCookieStorage {
                 if (cookieSet != null) {
                     result.add(cookieSet);
                 }
+            }
+        } else {
+            // IP 地址主机（如 127.0.0.1 / IPv6）须按精确主机键查找，不能被域名分段逻辑静默忽略
+            final ConcurrentLinkedDeque<ForestCookie> cookieSet = cookieMap.get(domain);
+            if (cookieSet != null) {
+                result.add(cookieSet);
             }
         }
         return result;
