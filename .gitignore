@@ -82,3 +82,7 @@ atlassian-ide-plugin.xml
 /logs
 */logs
 */cache
+
+# Local review notes
+/docs/reviews/
+
