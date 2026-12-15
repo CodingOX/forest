@@ -5,8 +5,7 @@ import com.dtflys.forest.annotation.BaseRequest;
 import com.dtflys.forest.annotation.BaseURL;
 import com.dtflys.forest.annotation.Get;
 import com.dtflys.forest.annotation.Request;
-import com.dtflys.forest.annotation.BaseURL;
-import com.dtflys.forest.annotation.Request;
+import com.dtflys.forest.http.ForestRequest;
 
 /**
  * @author gongjun[jun.gong@thebeastshop.com]
@@ -27,6 +26,9 @@ public interface BaseURLClient {
 
 
     @Get("http://www.baidu.com")
-    String baidu();
+    ForestRequest<String> baidu();
+
+    @Get("http://127.0.0.1:${overridePort}/override")
+    String overrideBasePath();
 
 }

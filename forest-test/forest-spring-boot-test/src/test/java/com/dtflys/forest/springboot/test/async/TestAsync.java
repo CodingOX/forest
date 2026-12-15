@@ -113,7 +113,8 @@ public class TestAsync extends BaseSpringBootTest {
         config.setMaxAsyncThreadSize(threads);
         config.setMaxAsyncQueueSize(0);
         for (int i = 0; i < size; i++) {
-            server.enqueue(new MockResponse().setBody(EXPECTED).setHeadersDelay(500, TimeUnit.MILLISECONDS));
+            // HEAD 响应不携带消息体，避免污染共享 HttpClient 连接池
+            server.enqueue(new MockResponse().setHeader("Content-Length", "0").setHeadersDelay(500, TimeUnit.MILLISECONDS));
         }
         try {
             for (int i = 0; i < size; i++) {

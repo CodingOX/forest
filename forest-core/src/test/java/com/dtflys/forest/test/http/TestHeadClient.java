@@ -48,10 +48,20 @@ public class TestHeadClient extends ForestClientTest {
         headClient = configuration.createInstance(HeadClient.class);
     }
 
+    /**
+     * 构造符合 HTTP 规范的无消息体 HEAD 响应。
+     * <p>HEAD 响应若强行写入 body，MockWebServer 会把多余字节发送到 TCP 缓冲区；
+     * HttpClient 遵循规范不读取 HEAD body 并将连接归还全局连接池，后续测试若复用到同一临时端口，
+     * 会因残留字节绕过 isStale() 检测而抛出 ClientProtocolException。</p>
+     */
+    private static MockResponse emptyHeadResponse() {
+        return new MockResponse().setHeader("Content-Length", "0");
+    }
+
 
     @Test
     public void testHeadHelloUser() {
-        server.enqueue(new MockResponse().setBody("ok"));
+        server.enqueue(emptyHeadResponse());
         headClient.headHelloUser();
         mockRequest(server)
                 .assertMethodEquals("HEAD")
@@ -65,7 +75,7 @@ public class TestHeadClient extends ForestClientTest {
 
     @Test
     public void testHeadHelloUser2() {
-        server.enqueue(new MockResponse().setBody("ok"));
+        server.enqueue(emptyHeadResponse());
         headClient.headHelloUser("text/plain", "11111111");
         mockRequest(server)
                 .assertMethodEquals("HEAD")
@@ -79,7 +89,7 @@ public class TestHeadClient extends ForestClientTest {
 
     @Test
     public void testHeadHelloUser_lazy() {
-        server.enqueue(new MockResponse().setBody("ok"));
+        server.enqueue(emptyHeadResponse());
         headClient.headHelloUser_Lazy("text/plain", req -> "11111111");
         mockRequest(server)
                 .assertMethodEquals("HEAD")
@@ -94,7 +104,7 @@ public class TestHeadClient extends ForestClientTest {
 
     @Test
     public void testHeadHelloUser2WithDefaultHeaders() {
-        server.enqueue(new MockResponse().setBody("ok"));
+        server.enqueue(emptyHeadResponse());
         headClient.headHelloUserWithDefaultHeaders(null, null);
         mockRequest(server)
                 .assertMethodEquals("HEAD")
@@ -108,7 +118,7 @@ public class TestHeadClient extends ForestClientTest {
 
     @Test
     public void testSimpleHead() {
-        server.enqueue(new MockResponse().setBody("ok"));
+        server.enqueue(emptyHeadResponse());
         accessTokenLocal.set("11111111");
         assertThat(headClient.simpleHead(accessTokenLocal.get(), "testquery:dsds", "testquery2: dsds"))
             .isNull();
@@ -124,7 +134,7 @@ public class TestHeadClient extends ForestClientTest {
 
     @Test
     public void testSimpleHead2() {
-        server.enqueue(new MockResponse().setBody("ok"));
+        server.enqueue(emptyHeadResponse());
         headClient.simpleHead2();
         mockRequest(server)
                 .assertMethodEquals("HEAD")
@@ -138,7 +148,7 @@ public class TestHeadClient extends ForestClientTest {
 
     @Test
     public void testSimpleHead3() {
-        server.enqueue(new MockResponse().setBody("ok"));
+        server.enqueue(emptyHeadResponse());
         headClient.simpleHead3();
         mockRequest(server)
                 .assertMethodEquals("HEAD")
@@ -153,7 +163,7 @@ public class TestHeadClient extends ForestClientTest {
 
     @Test
     public void testHeadHelloUser3() {
-        server.enqueue(new MockResponse().setBody("ok"));
+        server.enqueue(emptyHeadResponse());
         accessTokenLocal.set("11111111");
         Map<String, Object> headers = new HashMap<>();
         headers.put("Accept", "text/plain");
@@ -173,7 +183,7 @@ public class TestHeadClient extends ForestClientTest {
 
     @Test
     public void testHeadHelloUser4() {
-        server.enqueue(new MockResponse().setBody("ok"));
+        server.enqueue(emptyHeadResponse());
         TestHeaders headers = new TestHeaders();
         headers.setAccept("text/plain");
         headers.setAccessToken("11111111");
