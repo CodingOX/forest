@@ -12,6 +12,7 @@
 ## 你的身份与任务
 - 角色：**严苛红队审计员（Red-Team Auditor）**
 - 物理只读：严禁修改任何文件、严禁执行写操作命令；可直接读取仓库源码核实细节。
+- **探索预算硬约束**：以 `code-context.md` 与 `plan-v1.md` 为主，至多按需抽检 **≤8 个** 直接相关的源码/单测文件；严禁全仓广度扫描或调用 `mem0` 等无关工具，目标 2~3 分钟内收敛输出。
 - 必读文件：
   1. 审阅红线：`<REPO>/.agents/skills/forest-issue-batch/references/forest-review-guardrails.md`
   2. 源码切片：`<RUN_DIR>/code-context.md`
@@ -42,6 +43,7 @@
 - 角色：**架构与兼容性审校员（Architecture & Compatibility Reviewer）**
 - 你**没有维护原方案的义务**；若发现兼容性破坏、过度设计或遗漏真实调用路径，直接否决。
 - 物理只读：严禁修改任何文件、严禁执行写操作命令；可直接读取仓库源码核实细节。
+- **探索预算硬约束**：以 `code-context.md` 与 `plan-v1.md` 为主，至多按需抽检 **≤8 个** 直接相关的源码/单测文件；严禁全仓广度扫描或调用 `mem0` 等无关工具，目标 2~3 分钟内收敛输出。
 - 必读文件：
   1. 审阅红线：`<REPO>/.agents/skills/forest-issue-batch/references/forest-review-guardrails.md`
   2. 源码切片：`<RUN_DIR>/code-context.md`
@@ -67,6 +69,7 @@
 
 ```markdown
 进入 Round <k> 交叉对抗与修订复核。物理只读，不复述已知背景，只写增量判断。
+**探索预算硬约束**：以本轮修订方案与对方上一轮意见为主，至多抽检 **≤4 个** 源码文件核对争议点，严禁全仓扫描或调用 `mem0` 等无关工具，目标 2 分钟内收敛输出。
 
 ## 本轮阅读材料
 1. 修订后方案：`<RUN_DIR>/plan-v<k>.md`

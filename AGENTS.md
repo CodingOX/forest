@@ -12,4 +12,4 @@ Single-context layout (`GLOSSARY.md` + `docs/adr/` at repo root). See `docs/agen
 
 ### Batch issue workflow
 
-Project-level skill at `.agents/skills/forest-issue-batch/SKILL.md`: 3-issue batch workflow with locked dual-model adversarial review (`pi:cx/gpt-6.3-astra:medium` vs `agy:gemini-4-carbon-high`), Herdr side-by-side auto-split (with headless fallback), and offline CI verification.
+Project-level skill at `.agents/skills/forest-issue-batch/SKILL.md`: 3-issue batch workflow with locked dual-model adversarial review (`pi:cx/gpt-6.3-astra:high` vs `agy:gemini-4-carbon-high`), Herdr side-by-side auto-split & post-review auto-close (with headless fallback), and offline CI verification.

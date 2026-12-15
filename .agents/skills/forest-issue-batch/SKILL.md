@@ -2,8 +2,8 @@
 name: forest-issue-batch
 description: >-
   CodingOX/forest 仓库专属的「3 Issue 批次处理」标准工作流：拉取本批 3 个 GitHub Issue 并核查源码切片，
-  调度固定双模型阵容（pi:cx/gpt-6.3-astra:medium 红队边界审计 vs agy:gemini-4-carbon-high 架构与兼容审校）
-  开展多轮对抗审阅直至达成一致，再按共识落地修复与离线 MockWebServer 回归单测并完成 CI 离线测试验证。
+  调度固定双模型阵容（pi:cx/gpt-6.3-astra:high 红队边界审计 vs agy:gemini-4-carbon-high 架构与兼容审校）
+  开展多轮对抗审阅直至达成一致，交流结束后自动关闭本次打开的右侧辩手窗格，再按共识落地修复与离线 MockWebServer 回归单测并完成 CI 离线测试验证。
   当位于 Herdr 环境（HERDR_ENV=1）时，自动复用/清理当前 tab 右侧占位窗格并拆屏实时可视化运行；
   非 Herdr 环境自动降级为并发无头对抗。
   当用户说「处理下一组 issue」「按批次处理 #xx/#yy/#zz」「用项目 skill 跑下一批」「触发下三个 issue」时必须使用。
@@ -19,18 +19,20 @@ description: >-
 
 - **每批规模**：默认 **3 个 Issue / 批**（按 `docs/upstream-triage.md` 顺序或用户显式编号选取）。
 - **锁定对抗阵容**（物理只读，不可修改仓库源码）：
-  - **`astra`（严苛红队审计员）**：`pi` + `cx/gpt-6.3-astra:medium`（专查并发/锁/句柄泄漏、异常吞没、状态机死角、协议与边界漏洞）。
+  - **`astra`（严苛红队审计员）**：`pi` + `cx/gpt-6.3-astra:high`（专查并发/锁/句柄泄漏、异常吞没、状态机死角、协议与边界漏洞）。
   - **`carbon`（架构与兼容审校员）**：`agy` + `gemini-4-carbon-high`（专查 JDK 8 / v1.x 向后兼容、YAGNI 过度设计、OkHttp3 vs HttpClient 双后端对称性、测试覆盖盲区；发现硬伤可直接否决）。
   - 除非用户临时点名替换，否则**固定使用上述双模型阵容**（不使用 Opus）。
-- **Herdr 自动拆屏与右侧清障授权**（免开局确认单）：
+- **Herdr 自动拆屏、右侧清障与结束自动关窗授权**（免开局确认单）：
   - 当 `HERDR_ENV=1` 且本机存在 `~/.gemini/config/skills/agent-debate/scripts/herdr_round.py` 时，**直接自动执行右侧拆屏开跑**，无需暂停等待确认单。
-  - **已获用户明确授权**：若当前 tab 中裁判窗格（`$HERDR_PANE_ID`）右侧存在占位 pane（无论是否空闲），**可直接关闭右侧占位 pane 并重建整洁的上下均分双窗格**（上：`astra`，下：`carbon`）。
+  - **已获用户明确授权**：
+    - 开局时若当前 tab 中裁判窗格（`$HERDR_PANE_ID`）右侧存在占位 pane（无论是否空闲），**可直接关闭右侧占位 pane 并重建整洁的上下均分双窗格**（上：`astra`，下：`carbon`）；
+    - **对抗交流达成一致结束后，立即自动关闭本批使用的右侧两个辩手 pane**（关闭前须再次通过 `herdr pane layout --pane "$HERDR_PANE_ID"` 核验目标仍严格位于当前 tab 裁判右侧且不等于 `$HERDR_PANE_ID`）。
   - **不可逾越的安全硬红线**：
-    - 严禁关闭裁判自身窗格（`$HERDR_PANE_ID`）或跨 tab / 跨 workspace 关闭任何窗格（由 `herdr_round.py --close-pane` 实时复核布局强制把关）。
+    - 严禁关闭裁判自身窗格（`$HERDR_PANE_ID`）或跨 tab / 跨 workspace 关闭任何窗格（由 `herdr_round.py --close-pane` 或关窗前布局校验强制把关）。
     - 全程传 `--no-focus`，不抢占用户当前焦点。
     - 严禁传 `--dangerously-skip-permissions`；若辩手进入 `blocked`（如目录信任/审批弹窗），立即停下向用户报告现场，绝不代按。
 - **非 Herdr 降级**：
-  - `HERDR_ENV != 1` 时，自动调用 `~/.gemini/config/skills/agent-debate/scripts/run_headless_round.py` 执行物理只读无头并发对抗；若本机未安装 `agent-debate`，降级为单路 `pi-review`（`cx/gpt-6.3-astra`, `--thinking medium`）。
+  - `HERDR_ENV != 1` 时，自动调用 `~/.gemini/config/skills/agent-debate/scripts/run_headless_round.py` 执行物理只读无头并发对抗；若本机未安装 `agent-debate`，降级为单路 `pi-review`（`cx/gpt-6.3-astra`, `--thinking high`）。
 - **审阅产物目录**：统一写入 `<repo>/docs/reviews/batch-<批次号>-<issue列表>/`（`/docs/reviews/` 已在 `.gitignore` 忽略，不污染 `git status`）。
 
 ---
@@ -74,20 +76,20 @@ python3 "$AGENT_DEBATE_DIR/herdr_round.py" --setup \
   --run-dir "$RUN_DIR" \
   --referee-pane "$HERDR_PANE_ID" \
   --cwd "$PWD" \
-  --debater "astra=pi:cx/gpt-6.3-astra:medium" \
+  --debater "astra=pi:cx/gpt-6.3-astra:high" \
   --debater "carbon=agy:gemini-4-carbon-high" \
   --effort high \
   --pi-ext "<herdr.pi_integration_extension>" \
   [--reuse-pane <id> | --close-pane <id> ...]
 ```
 
-> 说明：`cx/gpt-6.3-astra:medium` 自带 `:medium` 后缀，`herdr_round.py` 会自动跳过对 `pi` 追加 `--thinking high`，从而精准实现 **`astra=medium` + `carbon=high`**；同时自动生成 `agy-readonly-settings.json` 并为 `pi` 补回 `-e herdr-agent-state.ts`。
+> 说明：`astra` 与 `carbon` 均以 `high` 深度推理运行（配合 `references/prompt-templates.md` 文件探索预算避免无界全仓扫描）；`herdr_round.py` 自动生成 `agy-readonly-settings.json` 并为 `pi` 补回 `-e herdr-agent-state.ts`。
 
 4. 若 `all_ok == false`（任一方 `blocked` / 启动失败），读取输出中的 `visible_output` 原样向用户汇报并停止，绝不盲目重试。
 
 ### 路径 B：非 Herdr 无头并发模式（`in_herdr == false`）
 
-先调用 `probe.py --ping pi:cx/gpt-6.3-astra agy:gemini-4-carbon-high` 确认连通性，再直接进入阶段三，使用 `run_headless_round.py` 并发调度（spec 中设置 `astra` `thinking: "medium"` + `carbon` `effort: "high"`）。
+先调用 `probe.py --ping pi:cx/gpt-6.3-astra agy:gemini-4-carbon-high` 确认连通性，再直接进入阶段三，使用 `run_headless_round.py` 并发调度（spec 中设置 `astra` `thinking: "high"` + `carbon` `effort: "high"`）。
 
 ---
 
@@ -100,7 +102,7 @@ python3 "$AGENT_DEBATE_DIR/herdr_round.py" --setup \
 ### Round 1：盲审独立立论（防锚定）
 
 - 两方互相不可见，分别审阅 `plan-v1.md` + `code-context.md`（并可只读查阅仓库源码核实）。
-- Herdr 调度命令（`NotificationTimeoutSeconds` 建议设为 `360`）：
+- Herdr 调度命令（`NotificationTimeoutSeconds` 建议设为 `460`，单轮超时 `420` 秒）：
 
 ```bash
 python3 "$AGENT_DEBATE_DIR/herdr_round.py" \
@@ -108,7 +110,7 @@ python3 "$AGENT_DEBATE_DIR/herdr_round.py" \
   --round 1 \
   --pane "astra=<P_ASTRA>" \
   --pane "carbon=<P_CARBON>" \
-  --timeout 360
+  --timeout 420
 ```
 
 - 无头调度命令：
@@ -119,7 +121,7 @@ python3 "$AGENT_DEBATE_DIR/run_headless_round.py" \
   --round 1 \
   --spec "$RUN_DIR/spec-r1.json" \
   --cwd "$PWD" \
-  --timeout 360
+  --timeout 420
 ```
 
 ### 主控独立核验与修订 `plan-v2.md`
@@ -133,6 +135,7 @@ python3 "$AGENT_DEBATE_DIR/run_headless_round.py" \
 - 将 `plan-v2.md` + 对方 R1 核心观点路径交给双方，要求仅就增量修改与未对齐分歧交锋，明确给出**残留 P0/P1 清单**与**是否放行实施（PASS / REVISE）**。
 - **早停硬门禁**：若 R2 双方均报 `0 P0` 且无残留实质 P1 分歧 → **立即收敛锁定最终方案，进入阶段四**（不强凑第 3 轮）。
 - 若仍有 P0 或实质 P1 分歧，修订 `plan-v2.1.md` 并执行 **Round 3 终裁复核**；若 3 轮后仍存在不可调和的架构权衡（如行为兼容性取舍），暂停并列出选项交由用户拍板。
+- **交流结束自动关窗**：在 Herdr 模式下，一旦达成共识锁定最终方案（离开阶段三进入阶段四前），立即核对 `herdr pane layout --pane "$HERDR_PANE_ID"` 确认本批辩手 pane（`P_ASTRA`、`P_CARBON`）仍位于当前 tab 裁判右侧且不等于 `$HERDR_PANE_ID`，并自动执行 `herdr pane close <pane_id>` 关闭它们，恢复清爽工作区。
 
 ---
 
@@ -159,6 +162,6 @@ python3 "$AGENT_DEBATE_DIR/run_headless_round.py" \
 
 ## 阶段五：收尾交付与可控发布
 
-1. **保留现场**：Herdr 模式下默认保留右侧两个辩手 pane 方便用户回看，在最终汇报中注明 pane ID 与审阅归档路径 `$RUN_DIR`。
+1. **窗格与产物核对**：确认本批 Herdr 辩手窗格已在阶段三结束后自动关闭（若因异常熔断未关闭则如实列出 pane ID），并在最终汇报中给出审阅归档路径 `$RUN_DIR`。
 2. **输出结构化结果**：包含对抗轮次与关键拦截摘要、3 个 Issue 的源码与单测变更链接、完整离线验证结果。
 3. **默认不私自提交/推送/关单**：汇报后引导用户确认是否执行 `grouped-commit`、更新 `docs/upstream-triage.md`、`git push` 并按 `docs/agents/issue-tracker.md` 评论关闭本批 3 个 GitHub Issue（除非用户本轮明确提前授权）。
