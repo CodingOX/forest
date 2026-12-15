@@ -1116,28 +1116,23 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
             }
         }
 
+        // 仅将方法级或 @BaseRequest 级显式配置的超时写入请求，不再提前把全局配置写入 request 遮蔽方法级 timeout 优先级
         if (timeout != null) {
             request.setTimeout(timeout);
         } else if (baseTimeout != null) {
             request.setTimeout(baseTimeout);
-        } else if (configuration.getTimeout() != null) {
-            request.setTimeout(configuration.getTimeout());
         }
 
         if (connectTimeout != null) {
             request.setConnectTimeout(connectTimeout);
         } else if (baseConnectTimeout != null) {
             request.setConnectTimeout(baseConnectTimeout);
-        } else if (configuration.getConnectTimeout() != null) {
-            request.setConnectTimeout(configuration.getConnectTimeout());
         }
 
         if (readTimeout != null) {
             request.setReadTimeout(readTimeout);
         } else if (baseReadTimeout != null) {
             request.setReadTimeout(baseReadTimeout);
-        } else if (configuration.getReadTimeout() != null) {
-            request.setReadTimeout(configuration.getReadTimeout());
         }
 
         if (retryCount != null) {

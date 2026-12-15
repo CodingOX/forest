@@ -38,11 +38,14 @@ public class ForestSSLConnectionFactory implements LayeredConnectionSocketFactor
     @Override
     public Socket connectSocket(final int connectTimeout, final Socket socket, final HttpHost host, final InetSocketAddress remoteAddress, final InetSocketAddress localAddress, final HttpContext context) throws IOException {
         final ForestRequest<?> currentRequest = HttpContextUtils.getCurrentRequest(context);
-        final ForestProxy proxy = currentRequest.getProxy();
+        final Socket sock = socket != null ? socket : createSocket(context);
+        // 在 TCP 建连与 TLS 握手前按当前请求设置 SO_TIMEOUT，杜绝 TLS 握手对端无响应时无限阻塞
+        ForestConnectionFactory.applyHandshakeSoTimeout(sock, currentRequest);
+        final ForestProxy proxy = currentRequest != null ? currentRequest.getProxy() : null;
         final InetSocketAddress address = proxy != null && proxy.getType() == ForestProxyType.SOCKS
                 ? InetSocketAddress.createUnresolved(host.getHostName(), host.getPort())
                 : remoteAddress;
-        final Socket connectSocket = getSslConnectionSocketFactory(currentRequest).connectSocket(connectTimeout, socket, host, address, localAddress, context);
+        final Socket connectSocket = getSslConnectionSocketFactory(currentRequest).connectSocket(connectTimeout, sock, host, address, localAddress, context);
         return connectSocket;
     }
 
@@ -50,14 +53,15 @@ public class ForestSSLConnectionFactory implements LayeredConnectionSocketFactor
     @Override
     public Socket createLayeredSocket(Socket socket, String target, int port, HttpContext context) throws IOException {
         ForestRequest currentRequest = HttpContextUtils.getCurrentRequest(context);
+        // 通过 HTTP 代理建立隧道后进行 TLS 握手前同样应用请求级握手 SO_TIMEOUT
+        ForestConnectionFactory.applyHandshakeSoTimeout(socket, currentRequest);
         Socket connectSocket = getSslConnectionSocketFactory(currentRequest).createLayeredSocket(socket, target, port, context);
         return connectSocket;
     }
 
     private String[][] getSupportedSSLProtocolsAndCipherSuites(ForestRequest request) {
-        try {
-            SSLSocketFactory sslFactory = request.getSSLSocketFactory();
-            SSLSocket socket = (SSLSocket) sslFactory.createSocket();
+        SSLSocketFactory sslFactory = request.getSSLSocketFactory();
+        try (SSLSocket socket = (SSLSocket) sslFactory.createSocket()) {
             String[] protocols = socket.getSupportedProtocols();
             String[] cipherSuites = socket.getSupportedCipherSuites();
             return new String[][]{protocols, cipherSuites};

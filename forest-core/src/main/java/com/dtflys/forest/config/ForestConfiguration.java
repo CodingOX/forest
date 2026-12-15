@@ -2299,15 +2299,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
     private <R> ForestRequest<R> createRequest(Class<R> clazz) {
         final ForestRequest<R> request = new ForestRequest<>(this);
         request.setBackend(getBackend());
-        if (timeout != null && timeout >= 0) {
-            request.setTimeout(timeout);
-        }
-        if (connectTimeout != null && connectTimeout >= 0) {
-            request.setConnectTimeout(connectTimeout);
-        }
-        if (readTimeout != null && readTimeout >= 0) {
-            request.setReadTimeout(readTimeout);
-        }
+        // 不再提前将全局 timeout/connectTimeout/readTimeout 复制进请求自身字段，确保编程式 request.setTimeout(...) 优先级不被全局专项超时遮蔽
         if (maxRetryCount != null) {
             request.setMaxRetryCount(maxRetryCount);
         }

@@ -13,27 +13,33 @@ import com.dtflys.forest.http.ForestProxyType;
 import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.utils.StringUtils;
 import com.dtflys.forest.utils.TimeUtils;
-import org.apache.http.Header;
+import org.apache.http.HttpClientConnection;
+import org.apache.http.HttpException;
 import org.apache.http.HttpHost;
+import org.apache.http.HttpRequest;
+import org.apache.http.HttpResponse;
 import org.apache.http.auth.AuthScope;
 import org.apache.http.auth.UsernamePasswordCredentials;
 import org.apache.http.client.CredentialsProvider;
 import org.apache.http.client.HttpClient;
 import org.apache.http.client.config.CookieSpecs;
 import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.protocol.HttpClientContext;
 import org.apache.http.config.ConnectionConfig;
 import org.apache.http.config.Registry;
 import org.apache.http.config.RegistryBuilder;
+import org.apache.http.config.SocketConfig;
+import org.apache.http.conn.routing.RouteInfo;
 import org.apache.http.conn.socket.ConnectionSocketFactory;
 import org.apache.http.impl.client.BasicCredentialsProvider;
 import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.http.impl.client.HttpClients;
 import org.apache.http.impl.conn.PoolingHttpClientConnectionManager;
-import org.apache.http.message.BasicHeader;
+import org.apache.http.protocol.HttpContext;
+import org.apache.http.protocol.HttpRequestExecutor;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedList;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -74,6 +80,11 @@ public class HttpclientConnectionManager implements ForestConnectionManager {
                 tsConnectionManager.setDefaultMaxPerRoute(Integer.MAX_VALUE);
                 tsConnectionManager.setValidateAfterInactivity(60);
                 tsConnectionManager.setDefaultConnectionConfig(connectionConfig);
+                // 为连接池配置默认 SocketConfig.soTimeout，避免未设置请求上下文时的底层 Socket 默认 0 无限挂起
+                final int defaultSoTimeout = resolveDefaultPoolSoTimeout(configuration);
+                tsConnectionManager.setDefaultSocketConfig(SocketConfig.custom()
+                        .setSoTimeout(defaultSoTimeout)
+                        .build());
                 defaultHttpClientProvider = new DefaultHttpClientProvider();
                 inited = true;
             } catch (Throwable th) {
@@ -108,29 +119,15 @@ public class HttpclientConnectionManager implements ForestConnectionManager {
             builder.setConnectionManagerShared(true);
 
             final RequestConfig.Builder configBuilder = RequestConfig.custom();
-            // 超时时间
-            final Integer timeout = request.getTimeout();
-            // 连接超时时间
-            Integer connectTimeout = request.connectTimeout();
-            // 读取超时时间
-            Integer readTimeout = request.readTimeout();
-
-            if (TimeUtils.isNone(connectTimeout)) {
-                connectTimeout = timeout;
-            }
-            if (TimeUtils.isNone(readTimeout)) {
-                readTimeout = timeout;
-            }
+            // 统一从原始配置解析有效超时（保证 >= 0：0 为显式无限，负值已回落默认值）
+            final int connectTimeout = request.resolveConnectTimeout();
+            final int readTimeout = request.resolveReadTimeout();
             // 设置请求连接超时时间
             configBuilder.setConnectTimeout(connectTimeout);
-            // 设置请求数据传输超时时间
+            // 设置请求数据传输超时时间（Apache MainClientExec 对 >= 0 均会覆盖复用连接的 soTimeout）
             configBuilder.setSocketTimeout(request.isSSE() ? Integer.MAX_VALUE : readTimeout);
 
             configBuilder.setConnectionRequestTimeout(connectTimeout);
-            // 设置从连接池获取连接实例的超时
-//        configBuilder.setConnectionRequestTimeout(-1);
-            // 在提交请求之前 测试连接是否可用
-//        configBuilder.setStaleConnectionCheckEnabled(true);
             // 设置Cookie策略
             configBuilder.setCookieSpec(CookieSpecs.IGNORE_COOKIES);
             // 禁止自动重定向
@@ -143,23 +140,19 @@ public class HttpclientConnectionManager implements ForestConnectionManager {
 
                 if (forestProxy.getType() == ForestProxyType.HTTP) {
                     final HttpHost proxy = new HttpHost(forestProxy.getHost(), forestProxy.getPort());
-                    if (StringUtils.isNotEmpty(username) || !forestProxy.getHeaders().isEmpty()) {
+                    // 仅在 username 非空时构造 BasicCredentialsProvider，避免无用户名仅自定义代理头时抛 IllegalArgumentException
+                    if (StringUtils.isNotEmpty(username)) {
                         final CredentialsProvider provider = new BasicCredentialsProvider();
                         provider.setCredentials(
                                 new AuthScope(proxy),
                                 new UsernamePasswordCredentials(
                                         username,
-                                        password));
+                                        password != null ? password : ""));
                         builder.setDefaultCredentialsProvider(provider);
-                        final ForestHeaderMap proxyHeaders = forestProxy.getHeaders();
-                        if (!proxyHeaders.isEmpty()) {
-                            List<Header> proxyHeaderList = new LinkedList<>();
-                            for (Map.Entry<String, String> entry : proxyHeaders.entrySet()) {
-                                Header proxyHeader = new BasicHeader(entry.getKey(), entry.getValue());
-                                proxyHeaderList.add(proxyHeader);
-                            }
-                            builder.setDefaultHeaders(proxyHeaderList);
-                        }
+                    }
+                    // 通过自定义 HttpRequestExecutor 仅向 HTTPS CONNECT 隧道及非隧道 HTTP 代理请求注入代理头，杜绝向 HTTPS 源站泄漏
+                    if (!forestProxy.getHeaders().isEmpty()) {
+                        builder.setRequestExecutor(new ForestProxyHttpRequestExecutor(forestProxy));
                     }
                     configBuilder.setProxy(proxy);
                 }
@@ -169,6 +162,64 @@ public class HttpclientConnectionManager implements ForestConnectionManager {
                     .setDefaultRequestConfig(requestConfig)
                     .disableContentCompression()
                     .build();
+        }
+    }
+
+    private static int resolveDefaultPoolSoTimeout(final ForestConfiguration configuration) {
+        if (configuration != null) {
+            if (TimeUtils.isNotNone(configuration.getReadTimeout())) {
+                return configuration.getReadTimeout();
+            }
+            if (TimeUtils.isNotNone(configuration.getTimeout())) {
+                return configuration.getTimeout();
+            }
+        }
+        return 3000;
+    }
+
+    /**
+     * 专责 HTTP 代理自定义头注入的执行器：
+     * <ul>
+     *     <li>对 HTTPS 代理 {@code CONNECT} 请求（位于 Apache {@code MainClientExec} 清理旧 {@code Proxy-Authorization} 之后）幂等写入代理头；</li>
+     *     <li>对普通 HTTP 代理直连请求（{@code route.getProxyHost() != null && !route.isTunnelled()}）幂等写入代理头；</li>
+     *     <li>对已建立 TLS 隧道内发往目标源站的 HTTPS 请求绝不注入代理头，防止凭据泄漏。</li>
+     * </ul>
+     */
+    private static class ForestProxyHttpRequestExecutor extends HttpRequestExecutor {
+        private final ForestProxy forestProxy;
+
+        private ForestProxyHttpRequestExecutor(ForestProxy forestProxy) {
+            this.forestProxy = forestProxy;
+        }
+
+        @Override
+        public HttpResponse execute(HttpRequest request, HttpClientConnection conn, HttpContext context)
+                throws IOException, HttpException {
+            if (shouldAttachProxyHeaders(request, context)) {
+                final ForestHeaderMap proxyHeaders = forestProxy.getHeaders();
+                if (proxyHeaders != null && !proxyHeaders.isEmpty()) {
+                    for (Map.Entry<String, String> entry : proxyHeaders.entrySet()) {
+                        if (entry.getKey() != null && entry.getValue() != null) {
+                            request.setHeader(entry.getKey(), entry.getValue());
+                        }
+                    }
+                }
+            }
+            return super.execute(request, conn, context);
+        }
+
+        private static boolean shouldAttachProxyHeaders(HttpRequest request, HttpContext context) {
+            if (request == null) {
+                return false;
+            }
+            if ("CONNECT".equalsIgnoreCase(request.getRequestLine().getMethod())) {
+                return true;
+            }
+            if (context != null) {
+                final RouteInfo route = HttpClientContext.adapt(context).getHttpRoute();
+                return route != null && route.getProxyHost() != null && !route.isTunnelled();
+            }
+            return false;
         }
     }
 
