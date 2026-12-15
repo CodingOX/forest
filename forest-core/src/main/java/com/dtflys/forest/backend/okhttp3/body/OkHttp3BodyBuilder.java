@@ -36,18 +36,25 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
 
     private final static Map<String, MediaType> MEDIA_TYPE_CACHE = new ConcurrentHashMap<>();
 
+    /**
+     * 安全解析 MediaType（OkHttp 4 Kotlin 实现对 MediaType.parse 强制非空参数，null 需提前兜底）
+     */
+    private static MediaType parseMediaType(String contentType) {
+        return StringUtils.isNotBlank(contentType) ? MediaType.parse(contentType) : null;
+    }
+
     @Override
     protected void setStringBody(Request.Builder builder, ForestRequest request, String text, String charset, ContentType mineContentType, String contentType, boolean mergeCharset) {
         final String rawContentType = request.getContentType();
         if (StringUtils.isBlank(rawContentType) && mineContentType.isHasDefinedCharset()) {
             final Charset reqCharset = mineContentType.getCharset();
             final byte[] bytes = text.getBytes(reqCharset);
-            final MediaType mediaType = MediaType.parse(rawContentType);
-            final RequestBody body = RequestBody.create(mediaType, bytes);
+            final MediaType mediaType = parseMediaType(rawContentType);
+            final RequestBody body = RequestBody.create(bytes, mediaType);
             builder.method(request.getType().getName(), body);
             return;
         }
-        MediaType mediaType = MediaType.parse(contentType);
+        MediaType mediaType = parseMediaType(contentType);
         final Charset cs = charset != null ? Charset.forName(charset) : StandardCharsets.UTF_8;
         if (contentType != null) {
             if (mediaType == null) {
@@ -56,12 +63,12 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
             final Charset mtcs = mediaType.charset();
             if (mtcs == null) {
                 if (charset != null && mergeCharset) {
-                    mediaType = MediaType.parse(contentType + ";charset=" + charset);
+                    mediaType = parseMediaType(contentType + ";charset=" + charset);
                 }
             }
         }
         final byte[] bytes = text.getBytes(cs);
-        final RequestBody body = RequestBody.create(mediaType, bytes);
+        final RequestBody body = RequestBody.create(bytes, mediaType);
         builder.method(request.getType().getName(), body);
     }
 
@@ -74,11 +81,12 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
         if (StringUtils.isEmpty(contentType)) {
             contentType = "text/plain";
         }
-        final MediaType partMediaType = MediaType.parse(contentType);
-        if (partMediaType.charset() == null) {
+        final MediaType partMediaType = parseMediaType(contentType);
+        if (partMediaType != null && partMediaType.charset() == null) {
             partMediaType.charset(charset);
         }
-        final RequestBody requestBody = RequestBody.create(partMediaType, MappingTemplate.getParameterValue(jsonConverter, value));
+        final String paramValue = MappingTemplate.getParameterValue(jsonConverter, value);
+        final RequestBody requestBody = RequestBody.create(paramValue != null ? paramValue : "", partMediaType);
         final MultipartBody.Part part = MultipartBody.Part.createFormData(name, null, requestBody);
         bodyBuilder.addPart(part);
     }
@@ -93,8 +101,8 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
         final MultipartBody.Builder bodyBuilder = StringUtils.isNotEmpty(boundary) ?
                 new MultipartBody.Builder(boundary) : new MultipartBody.Builder();
         final ContentType objContentType = new ContentType(contentType, request.mineCharset());
-        final MediaType mediaType = MediaType.parse(objContentType.toStringWithoutParameters());
-        if ("multipart".equals(mediaType.type())) {
+        final MediaType mediaType = parseMediaType(objContentType.toStringWithoutParameters());
+        if (mediaType != null && "multipart".equals(mediaType.type())) {
             bodyBuilder.setType(mediaType);
         }
         final ForestJsonConverter jsonConverter = request.getConfiguration().getJsonConverter();
@@ -146,26 +154,26 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
         final String partContentType = multipart.getContentType();
         MediaType fileMediaType = null;
         if (StringUtils.isNotEmpty(partContentType)) {
-            fileMediaType = MediaType.parse(partContentType);
+            fileMediaType = parseMediaType(partContentType);
         }
 
         if (fileMediaType == null) {
             final String mimeType = URLConnection.guessContentTypeFromName(multipart.getOriginalFileName());
             if (mimeType == null) {
                 // guess this is a video uploading
-                fileMediaType = MediaType.parse(com.dtflys.forest.backend.ContentType.MULTIPART_FORM_DATA);
+                fileMediaType = parseMediaType(com.dtflys.forest.backend.ContentType.MULTIPART_FORM_DATA);
             } else {
-                fileMediaType = MediaType.parse(mimeType);
+                fileMediaType = parseMediaType(mimeType);
             }
         }
 
-        if (fileMediaType.charset() == null) {
+        if (fileMediaType != null && fileMediaType.charset() == null) {
             fileMediaType.charset(charset);
         }
         if (multipart.isFile()) {
-            requestBody = RequestBody.create(fileMediaType, multipart.getFile());
+            requestBody = RequestBody.create(multipart.getFile(), fileMediaType);
         } else {
-            requestBody = RequestBody.create(fileMediaType, multipart.getBytes());
+            requestBody = RequestBody.create(multipart.getBytes(), fileMediaType);
         }
 
         wrappedBody = new OkHttpMultipartBody(request, requestBody, lifeCycleHandler);
@@ -183,19 +191,18 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
             boolean mergeCharset) {
         final String rawContentType = request.getContentType();
         if (StringUtils.isNotBlank(rawContentType) && mineContentType.isHasDefinedCharset()) {
-            final MediaType mediaType = MEDIA_TYPE_CACHE.computeIfAbsent(rawContentType, key -> MediaType.parse(rawContentType));
-            final RequestBody body = RequestBody.create(mediaType, bytes);
+            final MediaType mediaType = MEDIA_TYPE_CACHE.computeIfAbsent(rawContentType, OkHttp3BodyBuilder::parseMediaType);
+            final RequestBody body = RequestBody.create(bytes, mediaType);
             builder.method(request.getType().getName(), body);
         } else {
             final String ctype = StringUtils.isEmpty(contentTypeWithoutParams) ? ContentType.APPLICATION_OCTET_STREAM : contentTypeWithoutParams;
-            MediaType mediaType = MEDIA_TYPE_CACHE.computeIfAbsent(ctype, key -> MediaType.parse(ctype));
-            final Charset mtcs = mediaType.charset();
+            MediaType mediaType = MEDIA_TYPE_CACHE.computeIfAbsent(ctype, OkHttp3BodyBuilder::parseMediaType);
+            final Charset mtcs = mediaType != null ? mediaType.charset() : null;
             if (mtcs == null && charset != null && mergeCharset) {
                 final String newCType = ctype + ";charset=" + charset;
-                mediaType = MEDIA_TYPE_CACHE.computeIfAbsent(newCType,
-                        key -> MediaType.parse(newCType));
+                mediaType = MEDIA_TYPE_CACHE.computeIfAbsent(newCType, OkHttp3BodyBuilder::parseMediaType);
             }
-            final RequestBody body = RequestBody.create(mediaType, bytes);
+            final RequestBody body = RequestBody.create(bytes, mediaType);
             builder.method(request.getType().getName(), body);
         }
     }

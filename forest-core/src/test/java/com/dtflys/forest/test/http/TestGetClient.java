@@ -219,7 +219,7 @@ public class TestGetClient extends ForestClientTest {
             Request.Builder builder = new Request.Builder();
             Request request = builder.url("http://localhost:" + server.getPort() + "/abc")
                     .header("Accept", "text/plain")
-                    .method("POST", RequestBody.create(mediaType, "username=foo".getBytes(StandardCharsets.UTF_8)))
+                    .method("POST", RequestBody.create("username=foo".getBytes(StandardCharsets.UTF_8), mediaType))
                     .build();
             Call call = client.newCall(request);
             try {

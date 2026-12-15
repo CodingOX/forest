@@ -58,7 +58,7 @@ public class OkHttp3Executor implements HttpExecutor {
 
     private static final URLBuilder URL_BUILDER = new QueryableURLBuilder();
 
-    private static final RequestBody EMPTY_REQUEST_BODY = RequestBody.create(null, new byte[0]);
+    private static final RequestBody EMPTY_REQUEST_BODY = RequestBody.create(new byte[0], null);
 
     private final static OkHttp3ForestResponseFactory responseFactory = new OkHttp3ForestResponseFactory();
 

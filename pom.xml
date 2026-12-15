@@ -53,7 +53,6 @@
 
 		<common-io.version>2.22.0</common-io.version>
 		<commons-fileupload.version>1.6.0</commons-fileupload.version>
-		<commons-logging.version>1.2</commons-logging.version>
 		<commons-lang3.version>3.22.0</commons-lang3.version>
 		<juniversalchardet.version>1.0.3</juniversalchardet.version>
 		<fastjson.version>1.2.84</fastjson.version>
@@ -66,8 +65,9 @@
 		<slf4j.version>2.0.20</slf4j.version>
 		<logback.version>1.5.38</logback.version>
 		<log4j.version>2.25.6</log4j.version>
-		<okhttp.version>3.14.9</okhttp.version>
-		<okio.version>1.17.6</okio.version>
+		<okhttp.version>4.12.1</okhttp.version>
+		<okio.version>3.6.0</okio.version>
+		<kotlin.version>1.9.25</kotlin.version>
 		<httpcore.version>4.4.16</httpcore.version>
 		<httpclient.version>4.5.14</httpclient.version>
 		<hutool.version>5.8.48</hutool.version>
@@ -77,25 +77,25 @@
 
 
 		<byte-buddy.version>1.15.11</byte-buddy.version>
-		<mockwebserver.version>3.14.9</mockwebserver.version>
+		<mockwebserver.version>4.12.1</mockwebserver.version>
 		<mockserver-netty.version>5.15.0</mockserver-netty.version>
-		<mockito.version>4.5.1</mockito.version>
+		<mockito.version>4.11.0</mockito.version>
 		<junit.version>4.13.2</junit.version>
 		<moco-core.version>1.5.0</moco-core.version>
 		<spring-boot-starter-test.version>2.7.18</spring-boot-starter-test.version>
 
-		<maven-compiler-plugin.version>3.8.1</maven-compiler-plugin.version>
-		<maven-source-plugin.version>3.2.0</maven-source-plugin.version>
+		<maven-compiler-plugin.version>3.14.1</maven-compiler-plugin.version>
+		<maven-jar-plugin.version>3.4.2</maven-jar-plugin.version>
+		<maven-source-plugin.version>3.3.1</maven-source-plugin.version>
 		<maven-javadoc-plugin.version>3.11.2</maven-javadoc-plugin.version>
-		<cobertura-maven-plugin.version>2.7</cobertura-maven-plugin.version>
-		<nexus-staging-maven-plugin.version>1.7.0</nexus-staging-maven-plugin.version>
-		<spring-boot-maven-plugin.version>2.0.1.RELEASE</spring-boot-maven-plugin.version>
-		<maven-deploy-plugin.version>2.8.2</maven-deploy-plugin.version>
+		<maven-deploy-plugin.version>3.1.4</maven-deploy-plugin.version>
 		<maven-gpg-plugin.version>3.2.7</maven-gpg-plugin.version>
 		<maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
+		<maven-site-plugin.version>3.12.1</maven-site-plugin.version>
+		<flatten-maven-plugin.version>1.6.0</flatten-maven-plugin.version>
 		<surefire.excludedGroups></surefire.excludedGroups>
 		<protobuf.version>3.25.9</protobuf.version>
-		<assertj.version>3.13.2</assertj.version>
+		<assertj.version>3.27.7</assertj.version>
 	</properties>
 
 	<modules>
@@ -256,21 +256,8 @@
 
 		<dependency>
 			<groupId>com.squareup.okhttp3</groupId>
-			<artifactId>okhttp</artifactId>
-			<version>${okhttp.version}</version>
-			<scope>test</scope>
-		</dependency>
-
-		<dependency>
-			<groupId>com.squareup.okhttp3</groupId>
 			<artifactId>mockwebserver</artifactId>
 			<version>${mockwebserver.version}</version>
-			<exclusions>
-				<exclusion>
-					<groupId>com.squareup.okhttp3</groupId>
-					<artifactId>okhttp</artifactId>
-				</exclusion>
-			</exclusions>
 			<scope>test</scope>
 		</dependency>
 
@@ -299,10 +286,33 @@
 				<version>${json-smart.version}</version>
 			</dependency>
 
+			<!-- 统一锁定 OkHttp 4.12 / Okio 3.6 / Kotlin 1.9 基线，避免传递版本撕裂（下游 Kotlin 2.x 项目自身声明仍优先覆盖） -->
+			<dependency>
+				<groupId>com.squareup.okhttp3</groupId>
+				<artifactId>okhttp-bom</artifactId>
+				<version>${okhttp.version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+
 			<dependency>
 				<groupId>com.squareup.okio</groupId>
 				<artifactId>okio</artifactId>
 				<version>${okio.version}</version>
+			</dependency>
+
+			<dependency>
+				<groupId>com.squareup.okio</groupId>
+				<artifactId>okio-jvm</artifactId>
+				<version>${okio.version}</version>
+			</dependency>
+
+			<dependency>
+				<groupId>org.jetbrains.kotlin</groupId>
+				<artifactId>kotlin-bom</artifactId>
+				<version>${kotlin.version}</version>
+				<type>pom</type>
+				<scope>import</scope>
 			</dependency>
 
 			<dependency>
@@ -358,25 +368,13 @@
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-jar-plugin</artifactId>
-				<version>3.2.2</version>
+				<version>${maven-jar-plugin.version}</version>
 				<configuration>
 					<archive>
 						<manifest>
 							<addDefaultImplementationEntries>true</addDefaultImplementationEntries>
 						</manifest>
 					</archive>
-				</configuration>
-			</plugin>
-			<plugin>
-				<groupId>org.codehaus.mojo</groupId>
-				<artifactId>cobertura-maven-plugin</artifactId>
-				<version>${cobertura-maven-plugin.version}</version>
-				<configuration>
-					<formats>
-						<format>html</format>
-						<format>xml</format>
-					</formats>
-					<check />
 				</configuration>
 			</plugin>
 			<plugin>
@@ -425,13 +423,13 @@
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-site-plugin</artifactId>
-				<version>3.7.1</version>
+				<version>${maven-site-plugin.version}</version>
 			</plugin>
 
 			<plugin>
 				<groupId>org.codehaus.mojo</groupId>
 				<artifactId>flatten-maven-plugin</artifactId>
-				<version>1.2.7</version>
+				<version>${flatten-maven-plugin.version}</version>
 				<configuration>
 					<updatePomFile>true</updatePomFile>
 					<flattenMode>resolveCiFriendliesOnly</flattenMode>

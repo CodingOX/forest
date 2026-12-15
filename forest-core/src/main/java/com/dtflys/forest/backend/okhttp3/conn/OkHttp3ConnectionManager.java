@@ -3,7 +3,6 @@ package com.dtflys.forest.backend.okhttp3.conn;
 import com.dtflys.forest.backend.ForestConnectionManager;
 import com.dtflys.forest.backend.HttpBackend;
 import com.dtflys.forest.backend.SocksAuthenticator;
-import com.dtflys.forest.backend.httpclient.HttpClientProvider;
 import com.dtflys.forest.backend.okhttp3.OkHttp3Backend;
 import com.dtflys.forest.backend.okhttp3.OkHttpClientProvider;
 import com.dtflys.forest.backend.okhttp3.response.OkHttpResponseBody;
@@ -168,10 +167,12 @@ public class OkHttp3ConnectionManager implements ForestConnectionManager {
                                 proxyBuilder.addHeader(entry.getKey(), entry.getValue());
                             }
                         }
-                        if (!proxyHeaders.containsKey("Proxy-Authorization")) {
+                        // OkHttp 4 的 Credentials.basic 对 username/password 强制非空校验，需提前规避 null
+                        if (!proxyHeaders.containsKey("Proxy-Authorization") && StringUtils.isNotEmpty(username)) {
+                            final String safePassword = password != null ? password : "";
                             final String credential = charset != null
-                                    ? Credentials.basic(username, password, charset)
-                                    : Credentials.basic(username, password);
+                                    ? Credentials.basic(username, safePassword, charset)
+                                    : Credentials.basic(username, safePassword);
                             proxyBuilder.addHeader("Proxy-Authorization", credential);
                         }
                         proxyBuilder.removeHeader("User-Agent");
