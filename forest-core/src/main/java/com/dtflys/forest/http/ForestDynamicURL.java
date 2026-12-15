@@ -8,9 +8,13 @@ import com.dtflys.forest.reflection.ForestVariable;
 import com.dtflys.forest.utils.StringUtils;
 import com.dtflys.forest.utils.URLUtils;
 
+import java.util.concurrent.locks.ReentrantLock;
+
 public class ForestDynamicURL extends ForestURL implements MappingListener {
 
     private final MappingURLTemplate template;
+
+    private final ReentrantLock renderLock = new ReentrantLock();
 
     private volatile ForestURL renderedURL;
     
@@ -26,12 +30,25 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
     }
 
 
-    private void checkAndRefreshURL() {
-        if (renderedURL == null && request != null) {
-            renderedURL = new ForestURL();
-            query.clear();
-            template.render(renderedURL, request, request.arguments(), query);
+    private ForestURL checkAndRefreshURL() {
+        ForestURL current = this.renderedURL;
+        if (current == null && request != null) {
+            renderLock.lock();
+            try {
+                current = this.renderedURL;
+                if (current == null && request != null) {
+                    // 先在局部对象完成渲染再发布给 volatile 字段，避免多线程并发读取到半初始化对象导致 host 丢失
+                    final ForestURL localUrl = new ForestURL();
+                    query.clear();
+                    template.render(localUrl, request, request.arguments(), query);
+                    this.renderedURL = localUrl;
+                    current = localUrl;
+                }
+            } finally {
+                renderLock.unlock();
+            }
         }
+        return current;
     }
 
     @Override
@@ -46,8 +63,8 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
         if (StringUtils.isNotEmpty(hostStr)) {
             return hostStr;
         }
-        checkAndRefreshURL();
-        return ForestVariable.getStringValue(renderedURL.host, request);
+        final ForestURL url = checkAndRefreshURL();
+        return ForestVariable.getStringValue(url.host, request);
     }
 
     @Override
@@ -55,8 +72,8 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
         if (StringUtils.isNotEmpty(userInfo)) {
             return userInfo;
         }
-        checkAndRefreshURL();
-        final String renderedUserInfo = renderedURL.getUserInfo();
+        final ForestURL url = checkAndRefreshURL();
+        final String renderedUserInfo = url.getUserInfo();
         if (StringUtils.isNotEmpty(renderedUserInfo)) {
             return renderedUserInfo;
         }
@@ -93,8 +110,8 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
         if (StringUtils.isNotEmpty(hostStr)) {
             return hostStr;
         }
-        checkAndRefreshURL();
-        final String renderedHost = ForestVariable.getStringValue(renderedURL.host, request);
+        final ForestURL url = checkAndRefreshURL();
+        final String renderedHost = ForestVariable.getStringValue(url.host, request);
         if (StringUtils.isNotEmpty(renderedHost)) {
             return renderedHost;
         }
@@ -131,8 +148,8 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
         if (URLUtils.isNotNonePort(portInt)) {
             return portInt;
         }
-        checkAndRefreshURL();
-        final Integer renderedPort = ForestVariable.getIntegerValue(renderedURL.port, request);
+        final ForestURL url = checkAndRefreshURL();
+        final Integer renderedPort = ForestVariable.getIntegerValue(url.port, request);
         if (URLUtils.isNotNonePort(renderedPort)) {
             return renderedPort;
         }
@@ -146,8 +163,8 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
         if (StringUtils.isNotEmpty(pathStr)) {
             return pathStr;
         }
-        checkAndRefreshURL();
-        return renderedURL.getPath();
+        final ForestURL url = checkAndRefreshURL();
+        return url.getPath();
     }
 
     @Override
@@ -155,8 +172,8 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
         if (StringUtils.isNotEmpty(basePath)) {
             return basePath;
         }
-        checkAndRefreshURL();
-        final String renderedBasePath = renderedURL.getBasePath();
+        final ForestURL url = checkAndRefreshURL();
+        final String renderedBasePath = url.getBasePath();
         if (StringUtils.isNotEmpty(renderedBasePath)) {
             return renderedBasePath;
         }
@@ -187,8 +204,8 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
         if (StringUtils.isNotEmpty(schemeStr)) {
             return normalizeScheme(schemeStr);
         }
-        checkAndRefreshURL();
-        final String renderedScheme = ForestVariable.getStringValue(renderedURL.scheme, request);
+        final ForestURL url = checkAndRefreshURL();
+        final String renderedScheme = ForestVariable.getStringValue(url.scheme, request);
         if (StringUtils.isNotEmpty(renderedScheme)) {
             return normalizeScheme(renderedScheme);
         }
@@ -202,8 +219,8 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
         if (StringUtils.isNotEmpty(refStr)) {
             return refStr;
         }
-        checkAndRefreshURL();
-        final String renderedRef = renderedURL.getRef();
+        final ForestURL url = checkAndRefreshURL();
+        final String renderedRef = url.getRef();
         if (StringUtils.isNotEmpty(renderedRef)) {
             return renderedRef;
         }

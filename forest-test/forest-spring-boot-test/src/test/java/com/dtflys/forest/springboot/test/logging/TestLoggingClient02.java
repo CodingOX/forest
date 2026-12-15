@@ -1,5 +1,6 @@
 package com.dtflys.forest.springboot.test.logging;
 
+import com.dtflys.forest.Forest;
 import com.dtflys.forest.annotation.BindingVar;
 import com.dtflys.forest.config.ForestConfiguration;
 import com.dtflys.forest.springboot.test.BaseSpringBootTest;
@@ -75,7 +76,7 @@ public class TestLoggingClient02 extends BaseSpringBootTest {
             Mockito.verify(logHandler).logContent(eq("Request (okhttp3): \n" +
                     "\tGET http://" + server.getHostName() + ":" + server.getPort() + "/ HTTP\n" +
                     "\tHeaders: \n" +
-                    "\t\tUser-Agent: forest/dev"));
+                    "\t\tUser-Agent: forest/" + Forest.VERSION));
 
             Mockito.verify(logHandler).logContent(eq("Response: \n" +
                     "\tResponse Status:\n" +

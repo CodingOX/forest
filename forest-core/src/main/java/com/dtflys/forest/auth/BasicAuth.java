@@ -23,7 +23,8 @@ public class BasicAuth extends ForestAuthenticator {
     }
 
     public BasicAuth(final String username, final String password) {
-        this.userInfo = username + ":" + password;
+        // 空密码按空串 "" 处理，避免拼接出 "username:null" 导致无密码令牌认证失败
+        this.userInfo = (username != null ? username : "") + ":" + (password != null ? password : "");
     }
 
     public static BasicAuth user(final String username, final String password) {
@@ -41,7 +42,7 @@ public class BasicAuth extends ForestAuthenticator {
     }
 
     public BasicAuth setUserInfo(final String username, final String password) {
-        this.userInfo = username + ":" + password;
+        this.userInfo = (username != null ? username : "") + ":" + (password != null ? password : "");
         return this;
     }
 

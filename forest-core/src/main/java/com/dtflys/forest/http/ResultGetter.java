@@ -11,6 +11,7 @@ import com.dtflys.forest.utils.StringUtils;
 import com.dtflys.forest.utils.TypeReference;
 import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.JsonPath;
+import com.jayway.jsonpath.PathNotFoundException;
 import com.jayway.jsonpath.ReadContext;
 
 import java.io.ByteArrayInputStream;
@@ -101,7 +102,15 @@ public abstract class ResultGetter implements ForestResultGetter {
             final String charset = StringUtils.isBlank(resCharset) ? "UTF-8" : resCharset;
             final Object document = Configuration.defaultConfiguration().jsonProvider().parse(getResponse().getInputStream(), charset);
             final ReadContext ctx = JsonPath.parse(document);
-            final Object obj = ctx.read(pathStr);
+            final Object obj;
+            try {
+                obj = ctx.read(pathStr);
+            } catch (PathNotFoundException e) {
+                return null;
+            }
+            if (obj == null) {
+                return null;
+            }
             final Class objClass = obj.getClass();
             final String content = ReflectUtils.isPrimaryType(objClass)
                     ? String.valueOf(obj) : JsonPath.parse(obj).jsonString();

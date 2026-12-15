@@ -428,6 +428,20 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
                 createConfiguration().setId(key));
     }
 
+    /**
+     * 绕过缓存创建全新 ForestConfiguration 实例并注册到配置表，
+     * 供 Spring Boot 在同 JVM 多 ApplicationContext 场景下保持各上下文配置独立。
+     *
+     * @param id 配置ID
+     * @return 新创建的 ForestConfiguration 实例
+     */
+    public static ForestConfiguration createNewConfiguration(final String id) {
+        final ForestConfiguration configuration = createConfiguration();
+        configuration.setId(id);
+        CONFIGURATION_CACHE.put(id, configuration);
+        return configuration;
+    }
+
 
     public static ForestConfiguration createConfiguration() {
         final ForestConfiguration configuration = new ForestConfiguration();

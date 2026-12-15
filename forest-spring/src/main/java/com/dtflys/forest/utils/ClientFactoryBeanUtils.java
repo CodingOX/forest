@@ -1,6 +1,7 @@
 package com.dtflys.forest.utils;
 
 import com.dtflys.forest.beans.ClientFactoryBean;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.beans.factory.config.RuntimeBeanReference;
 import org.springframework.beans.factory.support.AbstractBeanDefinition;
@@ -23,6 +24,8 @@ public class ClientFactoryBeanUtils {
         }
         beanDefinition.getPropertyValues().add("interfaceClass", clientClassName);
         beanDefinition.setScope(ConfigurableBeanFactory.SCOPE_SINGLETON);
+        // 标记为 Spring 基础设施 Bean，避免触发 BeanPostProcessorChecker 自动代理警告
+        beanDefinition.setRole(BeanDefinition.ROLE_INFRASTRUCTURE);
     }
 
     public static String getBeanId(String id, Class beanClass, ParserContext parserContext) {

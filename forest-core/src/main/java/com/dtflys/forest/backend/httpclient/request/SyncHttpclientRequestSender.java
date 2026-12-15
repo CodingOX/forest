@@ -132,14 +132,8 @@ public class SyncHttpclientRequestSender extends AbstractHttpclientRequestSender
         }
 
         try {
+            // 与 OkHttp3 后端保持一致：不再强行二次包装自定义异常，原样透传拦截器/回调异常
             responseHandler.handleSync(httpResponse, response);
-        } catch (Exception ex) {
-            if (ex instanceof ForestRuntimeException) {
-                throw ex;
-            }
-            else {
-                throw new ForestRuntimeException(ex);
-            }
         } finally {
             final ContentType responseContentType = response.getContentType();
             final boolean responseStream = responseContentType != null && responseContentType.isStream();

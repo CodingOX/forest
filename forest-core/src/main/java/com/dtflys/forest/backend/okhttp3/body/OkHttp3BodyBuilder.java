@@ -25,16 +25,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * @author gongjun[jun.gong@thebeastshop.com]
  * @since 2018-02-27 18:18
  */
 public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
-
-    private final static Map<String, MediaType> MEDIA_TYPE_CACHE = new ConcurrentHashMap<>();
 
     /**
      * 安全解析 MediaType（OkHttp 4 Kotlin 实现对 MediaType.parse 强制非空参数，null 需提前兜底）
@@ -46,10 +42,14 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
     @Override
     protected void setStringBody(Request.Builder builder, ForestRequest request, String text, String charset, ContentType mineContentType, String contentType, boolean mergeCharset) {
         final String rawContentType = request.getContentType();
-        if (StringUtils.isBlank(rawContentType) && mineContentType.isHasDefinedCharset()) {
+        // 修复原条件误写为 isBlank 导致已声明 charset 的原始 Content-Type 无法直出
+        if (StringUtils.isNotBlank(rawContentType) && mineContentType.isHasDefinedCharset()) {
             final Charset reqCharset = mineContentType.getCharset();
             final byte[] bytes = text.getBytes(reqCharset);
             final MediaType mediaType = parseMediaType(rawContentType);
+            if (mediaType == null) {
+                throw new ForestRuntimeException("[Forest] '" + rawContentType + "' is not a valid content type");
+            }
             final RequestBody body = RequestBody.create(bytes, mediaType);
             builder.method(request.getType().getName(), body);
             return;
@@ -82,7 +82,10 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
             contentType = "text/plain";
         }
         final MediaType partMediaType = parseMediaType(contentType);
-        if (partMediaType != null && partMediaType.charset() == null) {
+        if (partMediaType == null) {
+            throw new ForestRuntimeException("[Forest] '" + contentType + "' is not a valid content type");
+        }
+        if (partMediaType.charset() == null) {
             partMediaType.charset(charset);
         }
         final String paramValue = MappingTemplate.getParameterValue(jsonConverter, value);
@@ -143,7 +146,7 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
         // 没有任何 parts 的时候
         // 绕过 okhttp 的空 multipart 错误
         if (partsCount == 0) {
-            addMultipart(bodyBuilder, "", "", "text/pain", charset, jsonConverter);
+            addMultipart(bodyBuilder, "", "", "text/plain", charset, jsonConverter);
         }
         final MultipartBody body = bodyBuilder.build();
         builder.method(request.getType().getName(), body);
@@ -173,7 +176,8 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
         if (multipart.isFile()) {
             requestBody = RequestBody.create(multipart.getFile(), fileMediaType);
         } else {
-            requestBody = RequestBody.create(multipart.getBytes(), fileMediaType);
+            // 非 File 类型的 Multipart（如 InputStream / MultipartFile）改走 8KB 流式上传，防止大文件 OOM
+            requestBody = new OkHttpStreamingBody(fileMediaType, multipart.getInputStream(), multipart.getSize());
         }
 
         wrappedBody = new OkHttpMultipartBody(request, requestBody, lifeCycleHandler);
@@ -191,16 +195,25 @@ public class OkHttp3BodyBuilder extends AbstractBodyBuilder<Request.Builder> {
             boolean mergeCharset) {
         final String rawContentType = request.getContentType();
         if (StringUtils.isNotBlank(rawContentType) && mineContentType.isHasDefinedCharset()) {
-            final MediaType mediaType = MEDIA_TYPE_CACHE.computeIfAbsent(rawContentType, OkHttp3BodyBuilder::parseMediaType);
+            final MediaType mediaType = parseMediaType(rawContentType);
+            if (mediaType == null) {
+                throw new ForestRuntimeException("[Forest] '" + rawContentType + "' is not a valid content type");
+            }
             final RequestBody body = RequestBody.create(bytes, mediaType);
             builder.method(request.getType().getName(), body);
         } else {
             final String ctype = StringUtils.isEmpty(contentTypeWithoutParams) ? ContentType.APPLICATION_OCTET_STREAM : contentTypeWithoutParams;
-            MediaType mediaType = MEDIA_TYPE_CACHE.computeIfAbsent(ctype, OkHttp3BodyBuilder::parseMediaType);
-            final Charset mtcs = mediaType != null ? mediaType.charset() : null;
+            MediaType mediaType = parseMediaType(ctype);
+            if (mediaType == null) {
+                throw new ForestRuntimeException("[Forest] '" + ctype + "' is not a valid content type");
+            }
+            final Charset mtcs = mediaType.charset();
             if (mtcs == null && charset != null && mergeCharset) {
                 final String newCType = ctype + ";charset=" + charset;
-                mediaType = MEDIA_TYPE_CACHE.computeIfAbsent(newCType, OkHttp3BodyBuilder::parseMediaType);
+                mediaType = parseMediaType(newCType);
+                if (mediaType == null) {
+                    throw new ForestRuntimeException("[Forest] '" + newCType + "' is not a valid content type");
+                }
             }
             final RequestBody body = RequestBody.create(bytes, mediaType);
             builder.method(request.getType().getName(), body);

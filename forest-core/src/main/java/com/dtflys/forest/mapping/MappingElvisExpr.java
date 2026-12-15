@@ -23,7 +23,8 @@ public class MappingElvisExpr extends MappingExpr {
     @Override
     public Object render(VariableScope scope, Object[] args) {
         Object obj = left.render(scope, args);
-        if (obj == null || obj instanceof MappingValue) {
+        // MappingValue.RenderedValue 包装了有效非空值，仅在为 null 或 MappingValue.EMPTY 时回退右侧默认值
+        if (obj == null || obj == MappingValue.EMPTY) {
             return right.render(scope, args);
         }
         return obj;

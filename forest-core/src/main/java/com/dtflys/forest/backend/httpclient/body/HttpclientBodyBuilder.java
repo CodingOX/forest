@@ -81,11 +81,13 @@ public class HttpclientBodyBuilder<T extends HttpEntityEnclosingRequestBase> ext
                                String contentType,
                                LifeCycleHandler lifeCycleHandler) {
         String boundary = request.getBoundary();
-
-        MultipartEntityBuilder entityBuilder = MultipartEntityBuilder.create();
-        if (StringUtils.isNotEmpty(boundary)) {
-            entityBuilder.setBoundary(boundary);
+        // 显式指定 multipart/form-data Content-Type 时确保生成并回写 boundary，避免请求头缺失 boundary 参数
+        if (StringUtils.isEmpty(boundary)) {
+            boundary = StringUtils.generateBoundary();
+            request.setBoundary(boundary);
         }
+        MultipartEntityBuilder entityBuilder = MultipartEntityBuilder.create();
+        entityBuilder.setBoundary(boundary);
         // 统一使用 UTF-8（或请求指定字符集）+ RFC6532 模式，修复仅上传单文件时回退 STRICT/US-ASCII 导致中文文件名变 ???? 乱码的问题
         ForestJsonConverter jsonConverter = request.getConfiguration().getJsonConverter();
         Charset effectiveCharset = charset != null ? charset : StandardCharsets.UTF_8;

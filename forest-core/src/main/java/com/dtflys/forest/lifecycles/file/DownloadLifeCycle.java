@@ -122,7 +122,8 @@ public class DownloadLifeCycle implements MethodAnnotationLifeCycle<DownloadFile
 
         final boolean fromRemote = StringUtils.isBlank(filename);
         if (fromRemote) {
-            filename = response.getFilename();
+            // 读取未清洗的原始远端文件名，确保恶意路径穿越（如 ../pwned.txt）由 resolveSafeTargetFile 严格抛错拒绝而非静默落盘
+            filename = response.getRawFilename();
         }
         final LogConfiguration logConfiguration = request.getLogConfiguration();
         final ForestLogHandler logHandler = logConfiguration.getLogHandler();

@@ -25,7 +25,7 @@ public class SocksAuthenticator extends Authenticator {
     public void setPasswordAuthenticator(String username, String password) {
         setPasswordAuthenticator(new PasswordAuthentication(
                 username,
-                Optional.of(password).orElse("").toCharArray()));
+                Optional.ofNullable(password).orElse("").toCharArray()));
     }
 
 
