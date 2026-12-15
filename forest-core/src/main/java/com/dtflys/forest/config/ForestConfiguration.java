@@ -2041,7 +2041,8 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
                 if (backendClientCache == null) {
                     final Duration expireTime = getBackendClientCacheExpireTime();
                     if (expireTime != null) {
-                        backendClientCache = new ForestCache<>(getBackendClientCacheMaxSize(), expireTime.getNano(), TimeUnit.NANOSECONDS);
+                        // 使用 Duration 构造器按总毫秒计算过期时间，修复 getNano() 导致整秒 Duration 过期时间为 0 的问题
+                        backendClientCache = new ForestCache<>(getBackendClientCacheMaxSize(), expireTime);
                     } else {
                         backendClientCache = new ForestCache<>(getBackendClientCacheMaxSize(), 6, TimeUnit.HOURS);
                     }

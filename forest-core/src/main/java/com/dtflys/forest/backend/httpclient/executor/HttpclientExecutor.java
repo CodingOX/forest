@@ -17,6 +17,7 @@ import com.dtflys.forest.utils.RequestNameValue;
 import com.dtflys.forest.utils.StringUtils;
 import com.dtflys.forest.converter.json.ForestJsonConverter;
 import com.dtflys.forest.backend.httpclient.request.HttpclientRequestSender;
+import com.dtflys.forest.backend.httpclient.request.SyncHttpclientRequestSender;
 import com.dtflys.forest.backend.httpclient.response.HttpclientForestResponseFactory;
 import com.dtflys.forest.backend.httpclient.response.HttpclientResponseHandler;
 import com.dtflys.forest.handler.LifeCycleHandler;
@@ -102,39 +103,56 @@ public class HttpclientExecutor extends AbstractHttpExecutor {
 
     @Override
     public void execute(LifeCycleHandler lifeCycleHandler) {
-        prepare(lifeCycleHandler);
-        final Date startDate = new Date();
-        final ForestResponseFactory forestResponseFactory = new HttpclientForestResponseFactory();
-        final ForestProxy proxy = request.getProxy();
-        boolean hasProxyAuthenticator = false;
-        if (proxy != null && proxy.getType() == ForestProxyType.SOCKS) {
-            final String username = proxy.getUsername();
-            final String password = proxy.getPassword();
-            if (StringUtils.isNotEmpty(username)) {
-                SocksAuthenticator.getInstance().setPasswordAuthenticator(username, password);
-                hasProxyAuthenticator = true;
+        // 迭代重试循环置于 Executor 外层：每轮重新 prepare() 重建 HttpUriRequest/Header/Body 与新响应工厂，且槽位已在单轮结束前归还
+        while (true) {
+            prepare(lifeCycleHandler);
+            final Date startDate = new Date();
+            final ForestResponseFactory forestResponseFactory = new HttpclientForestResponseFactory();
+            final ForestProxy proxy = request.getProxy();
+            boolean hasProxyAuthenticator = false;
+            if (proxy != null && proxy.getType() == ForestProxyType.SOCKS) {
+                final String username = proxy.getUsername();
+                final String password = proxy.getPassword();
+                if (StringUtils.isNotEmpty(username)) {
+                    SocksAuthenticator.getInstance().setPasswordAuthenticator(username, password);
+                    hasProxyAuthenticator = true;
+                }
             }
-        }
-        try {
-            requestSender.sendRequest(
-                    request,
-                    this,
-                    httpclientResponseHandler,
-                    httpRequest,
-                    lifeCycleHandler,
-                    startDate);
-        } catch (IOException e) {
-            httpRequest.abort();
-            response = forestResponseFactory.createResponse(request, null, lifeCycleHandler, e, startDate);
-            lifeCycleHandler.handleSyncWithException(request, response, e);
-        } catch (ForestRuntimeException e) {
-            httpRequest.abort();
-            throw e;
-        } finally {
-            if (hasProxyAuthenticator) {
-                SocksAuthenticator.getInstance().removePasswordAuthenticator();
+            try {
+                if (requestSender instanceof SyncHttpclientRequestSender) {
+                    final boolean shouldRetry = ((SyncHttpclientRequestSender) requestSender).sendSingleAttempt(
+                            request,
+                            this,
+                            httpclientResponseHandler,
+                            httpRequest,
+                            lifeCycleHandler,
+                            startDate);
+                    if (shouldRetry) {
+                        continue;
+                    }
+                    return;
+                }
+                requestSender.sendRequest(
+                        request,
+                        this,
+                        httpclientResponseHandler,
+                        httpRequest,
+                        lifeCycleHandler,
+                        startDate);
+                return;
+            } catch (IOException e) {
+                httpRequest.abort();
+                response = forestResponseFactory.createResponse(request, null, lifeCycleHandler, e, startDate);
+                lifeCycleHandler.handleSyncWithException(request, response, e);
+                return;
+            } catch (ForestRuntimeException e) {
+                httpRequest.abort();
+                throw e;
+            } finally {
+                if (hasProxyAuthenticator) {
+                    SocksAuthenticator.getInstance().removePasswordAuthenticator();
+                }
             }
-            request.pool().finish(request);
         }
     }
 
