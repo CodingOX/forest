@@ -204,14 +204,17 @@ public class OkHttp3ForestResponse extends ForestResponse {
     @Override
     public InputStream getInputStream() throws Exception {
         if (openedStream != null) {
-            if (openedStream.available() > 0) {
+            if (bytes == null) {
+                // 未缓冲流式响应不得依据 available() == 0 误判 EOF
+                if (!closed) {
+                    return openedStream;
+                }
+                openedStream = null;
+            } else if (openedStream.available() > 0) {
                 return openedStream;
             } else {
                 openedStream = null;
             }
-        }
-        if (openedStream != null) {
-            return openedStream;
         }
         if (bytes != null) {
             openedStream = new ByteArrayInputStream(getByteArray());
@@ -289,11 +292,15 @@ public class OkHttp3ForestResponse extends ForestResponse {
                 openedStream = null;
                 closed = true;
             }
+        } else {
+            closed = true;
         }
         if (openedStream != null) {
             try {
                 openedStream.close();
             } catch (IOException ignored) {
+            } finally {
+                openedStream = null;
             }
         }
     }

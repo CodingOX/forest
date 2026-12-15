@@ -196,7 +196,13 @@ public class HttpclientForestResponse extends ForestResponse {
     @Override
     public InputStream getInputStream() throws Exception {
         if (openedStream != null) {
-            if (openedStream.available() > 0) {
+            if (bytes == null) {
+                // 未缓冲流式响应不得以 available() == 0 误判 EOF，避免网络未就绪时重置进度或重读一次性实体
+                if (!closed) {
+                    return openedStream;
+                }
+                openedStream = null;
+            } else if (openedStream.available() > 0) {
                 return openedStream;
             } else {
                 openedStream = null;
@@ -290,7 +296,39 @@ public class HttpclientForestResponse extends ForestResponse {
             try {
                 openedStream.close();
             } catch (IOException ignored) {
+            } finally {
+                openedStream = null;
             }
+        }
+    }
+
+    @Override
+    public void abortAndClose() {
+        if (closed) {
+            return;
+        }
+        // 失败/早退路径跳过 EntityUtils.consume，优先关闭底层 CloseableHttpResponse 中止连接，再清理输入流，避免排空未消费大文件
+        this.entity = null;
+        RuntimeException closeErr = null;
+        try {
+            if (httpResponse instanceof CloseableHttpResponse) {
+                ((CloseableHttpResponse) httpResponse).close();
+            }
+        } catch (IOException e) {
+            closeErr = new ForestRuntimeException(e);
+        } finally {
+            closed = true;
+        }
+        if (openedStream != null) {
+            try {
+                openedStream.close();
+            } catch (IOException ignored) {
+            } finally {
+                openedStream = null;
+            }
+        }
+        if (closeErr != null) {
+            throw closeErr;
         }
     }
 
