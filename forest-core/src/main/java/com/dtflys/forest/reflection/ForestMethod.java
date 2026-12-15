@@ -65,6 +65,7 @@ import com.dtflys.forest.utils.StringUtils;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.*;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -120,6 +121,7 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
     private long progressStep = -1;
     private ForestEncoder encoder = null;
     private ForestConverter decoder = null;
+    private MappingTemplate baseSslKeyStoreId;
     private MappingTemplate sslKeyStoreId;
     private MappingTemplate[] dataTemplateArray;
     private MappingTemplate[] headerTemplateArray;
@@ -354,6 +356,10 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
         if (StringUtils.isNotBlank(baseSslProtocol)) {
             baseSslProtocolTemplate = makeTemplate(BaseRequest.class, "sslProtocol", baseSslProtocol);
         }
+        String baseKeyStore = baseMetaRequest.getKeyStore();
+        if (StringUtils.isNotBlank(baseKeyStore)) {
+            baseSslKeyStoreId = makeTemplate(BaseRequest.class, "keyStore", baseKeyStore);
+        }
 
         baseLogConfiguration = interfaceProxyHandler.getBaseLogConfiguration();
 
@@ -406,31 +412,42 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
     }
 
 
-    private Map<Annotation, ForestAnnotation> getForestAnnotationMap(Annotation annotation) {
-        Class<? extends Annotation> annType = annotation.annotationType();
-        String annName = annType.getPackage().getName();
+    /**
+     * 递归收集注解及其组合元注解链，返回独立列表（避免兄弟组合注解因相同默认根注解 Annotation.equals 键冲突），
+     * 并使用路径级 visitingPath 防止环状元注解触发 StackOverflowError。
+     */
+    private List<ForestAnnotation> getForestAnnotations(final Annotation annotation, final Set<Class<? extends Annotation>> visitingPath) {
+        final Class<? extends Annotation> annType = annotation.annotationType();
+        final String annName = annType.getName();
         if (annName.startsWith("java.")
                 || annName.startsWith("javax.")
-                || annName.startsWith("kotlin")) {
-            return null;
+                || annName.startsWith("kotlin.")) {
+            return Collections.emptyList();
         }
-        Map<Annotation, ForestAnnotation> resultMap = new LinkedHashMap<>();
-        Annotation[] annArray = annType.getAnnotations();
-        for (Annotation parentAnn : annArray) {
-            Map<Annotation, ForestAnnotation> parentMap = getForestAnnotationMap(parentAnn);
-            if (parentMap != null && !parentMap.isEmpty()) {
-                for (ForestAnnotation parentForestAnn : parentMap.values()) {
-                    parentForestAnn.annotations.add(annotation);
+        if (!visitingPath.add(annType)) {
+            return Collections.emptyList();
+        }
+        try {
+            final List<ForestAnnotation> resultList = new LinkedList<>();
+            final Annotation[] annArray = annType.getAnnotations();
+            for (final Annotation parentAnn : annArray) {
+                final List<ForestAnnotation> parentList = getForestAnnotations(parentAnn, visitingPath);
+                if (!parentList.isEmpty()) {
+                    for (final ForestAnnotation parentForestAnn : parentList) {
+                        parentForestAnn.annotations.add(annotation);
+                    }
+                    resultList.addAll(parentList);
                 }
-                resultMap.putAll(parentMap);
             }
+            final Class<? extends Interceptor> lifeCycleClass = getAnnotationLifeCycleClass(annotation);
+            if (lifeCycleClass != null) {
+                final ForestAnnotation forestAnnotation = new ForestAnnotation(this, annotation, lifeCycleClass);
+                resultList.add(forestAnnotation);
+            }
+            return resultList;
+        } finally {
+            visitingPath.remove(annType);
         }
-        Class<? extends Interceptor> lifeCycleClass = getAnnotationLifeCycleClass(annotation);
-        if (lifeCycleClass != null) {
-            ForestAnnotation forestAnnotation = new ForestAnnotation(this, annotation, lifeCycleClass);
-            resultMap.put(annotation, forestAnnotation);
-        }
-        return resultMap;
     }
 
     private Class<? extends Interceptor> getAnnotationLifeCycleClass(Annotation annotation) {
@@ -511,7 +528,13 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
         Interceptor interceptor = addInterceptor(interceptorClass);
         if (interceptor instanceof MethodAnnotationLifeCycle) {
             MethodAnnotationLifeCycle lifeCycle = (MethodAnnotationLifeCycle) interceptor;
-            lifeCycle.onMethodInitialized(this, forestAnnotation.annotation);
+            // 若存在外层组合注解链（内 -> 外），先合成应用了 @OverrideAttribute 的有效注解再回调 onMethodInitialized
+            final Annotation effectiveAnnotation = forestAnnotation.annotations.size() > 1
+                    ? ReflectUtils.synthesizeOverriddenAnnotation(
+                            forestAnnotation.annotation,
+                            forestAnnotation.annotations.subList(1, forestAnnotation.annotations.size()))
+                    : forestAnnotation.annotation;
+            lifeCycle.onMethodInitialized(this, effectiveAnnotation);
         }
     }
 
@@ -580,12 +603,16 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
 
         public Map<String, Object> getAttributeTemplates() {
             Map<String, Object> results = null;
-            Annotation root = null;
-            for (final Annotation ann : annotations) {
+            final boolean rootHasRequestAttributes =
+                    this.annotation.annotationType().getAnnotation(RequestAttributes.class) != null;
+            for (int idx = 0, size = annotations.size(); idx < size; idx++) {
+                final Annotation ann = annotations.get(idx);
                 final Class<? extends Annotation> annType = ann.annotationType();
-                final RequestAttributes requestAttributesAnn = annType.getAnnotation(RequestAttributes.class);
-                if (requestAttributesAnn != null) {
-                    final Map<String, Object> attrTemplates = ReflectUtils.getAttributesFromAnnotation(ann, root != null);
+                final boolean isRoot = (idx == 0);
+                final boolean hasRequestAttributes = annType.getAnnotation(RequestAttributes.class) != null;
+                // 根注解必须带 @RequestAttributes；若根注解已带 @RequestAttributes，外层组合注解无需冗余标注即可生效 @OverrideAttribute
+                if (isRoot ? hasRequestAttributes : (rootHasRequestAttributes || hasRequestAttributes)) {
+                    final Map<String, Object> attrTemplates = ReflectUtils.getAttributesFromAnnotation(ann, !isRoot);
                     for (final String key : attrTemplates.keySet()) {
                         final Object value = attrTemplates.get(key);
                         if (value instanceof CharSequence) {
@@ -606,7 +633,6 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
                     if (!attrTemplates.isEmpty()) {
                         if (results == null) {
                             results = new ConcurrentHashMap<>();
-                            root = ann;
                         }
                         results.putAll(attrTemplates);
                     }
@@ -665,10 +691,13 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
             if (ann instanceof BaseRequest) {
                 continue;
             }
-            final Map<Annotation, ForestAnnotation> forestAnnotationMap = getForestAnnotationMap(ann);
-            if (forestAnnotationMap != null && !forestAnnotationMap.isEmpty()) {
-                for (final Map.Entry<Annotation, ForestAnnotation> entry : forestAnnotationMap.entrySet()) {
-                    final ForestAnnotation forestAnnotation = entry.getValue();
+            final List<ForestAnnotation> forestAnnotations = getForestAnnotations(ann, new HashSet<Class<? extends Annotation>>());
+            if (!forestAnnotations.isEmpty()) {
+                for (final ForestAnnotation forestAnnotation : forestAnnotations) {
+                    // 组合注解展开得到的 @BaseRequest 已由 InterfaceProxyHandler 处理，避免为每个方法无谓注册拦截器
+                    if (forestAnnotation.annotation instanceof BaseRequest) {
+                        continue;
+                    }
                     forestAnnotation.base = isBase;
                     final Class<? extends Interceptor> lifeCycleClass = forestAnnotation.interceptor;
                     if (RequestLifeCycle.class.isAssignableFrom(lifeCycleClass)) {
@@ -1375,7 +1404,7 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
             if (StringUtils.isBlank(contentType)) {
                 final String boundary = StringUtils.generateBoundary();
                 request.setContentType(ContentType.MULTIPART_FORM_DATA + "; boundary=" + boundary);
-            } else if (ContentType.MULTIPART_FORM_DATA.equalsIgnoreCase(contentType)
+            } else if (new ContentType(contentType, StandardCharsets.UTF_8).isMultipart()
                     && request.getBoundary() == null) {
                 request.setBoundary(StringUtils.generateBoundary());
             }
@@ -1389,14 +1418,17 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
             factory.addMultipart(request, nameTemplate, fileNameTemplate, data, multiparts, args);
         }
         request.setMultiparts(multiparts);
-        // setup ssl keystore
+        // setup ssl keystore（方法级优先，未设置时回退接口级 @BaseRequest(keyStore = ...)）
+        String keyStoreId = null;
         if (sslKeyStoreId != null) {
-            SSLKeyStore sslKeyStore = null;
-            final String keyStoreId = sslKeyStoreId.render(request, args);
-            if (StringUtils.isNotEmpty(keyStoreId)) {
-                sslKeyStore = configuration.getKeyStore(keyStoreId);
-                request.setKeyStore(sslKeyStore);
-            }
+            keyStoreId = sslKeyStoreId.render(request, args);
+        }
+        if (StringUtils.isEmpty(keyStoreId) && baseSslKeyStoreId != null) {
+            keyStoreId = baseSslKeyStoreId.render(request, args);
+        }
+        if (StringUtils.isNotEmpty(keyStoreId)) {
+            final SSLKeyStore sslKeyStore = configuration.getKeyStore(keyStoreId);
+            request.setKeyStore(sslKeyStore);
         }
         if (encoder != null) {
             request.setEncoder(encoder);

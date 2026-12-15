@@ -15,6 +15,7 @@ import com.dtflys.forest.reflection.ForestMethod;
 import com.dtflys.forest.reflection.ForestVariable;
 import com.dtflys.forest.reflection.MetaRequest;
 import com.dtflys.forest.utils.MethodHandlesUtil;
+import com.dtflys.forest.utils.ReflectUtils;
 
 import java.lang.annotation.Annotation;
 import java.lang.invoke.MethodHandles;
@@ -22,11 +23,16 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * @author gongjun[dt_flys@hotmail.com]
@@ -119,40 +125,70 @@ public class InterfaceProxyHandler<T> implements InvocationHandler {
         return new ArrayList<>(forestMethodMap.values());
     }
 
-    @SuppressWarnings("deprecation")
-    private void processBaseAnnotation(Class parentAnnType, Annotation[] annotations) {
-        for (int i = 0; i < annotations.length; i++) {
-            Annotation annotation = annotations[i];
-            Class<? extends Annotation> annType = annotation.annotationType();
-            String annName = annType.getName();
-            if (annName.startsWith("java.") || annName.startsWith("javax.") || annName.startsWith("kotlin.")) {
+    private static boolean isSystemMetaAnnotation(final Class<? extends Annotation> annType) {
+        final String annName = annType.getName();
+        return annName.startsWith("java.") || annName.startsWith("javax.") || annName.startsWith("kotlin.");
+    }
+
+    /**
+     * 递归展开组合注解的元注解链：
+     * - 采用路径级 visitingPath 防循环元注解（@A <-> @B / 自标注），同时允许兄弟组合注解复用同类元注解；
+     * - 采用头插 outerChain（addFirst / removeFirst）保证传入 synthesizeOverriddenAnnotation 的外层链恒为「内 -> 外」顺序。
+     */
+    private void processMetaAnnotations(
+            final Annotation[] annotations,
+            final Set<Class<? extends Annotation>> visitingPath,
+            final Deque<Annotation> outerChain) {
+        for (final Annotation annotation : annotations) {
+            final Class<? extends Annotation> annType = annotation.annotationType();
+            if (isSystemMetaAnnotation(annType)) {
                 continue;
             }
-            Annotation[] subAnnotations = annType.getAnnotations();
-            if (parentAnnType != null && !annType.equals(parentAnnType)) {
-                processBaseAnnotation(annType, subAnnotations);
+            if (!visitingPath.add(annType)) {
+                continue;
             }
-            if (annotation instanceof BaseURL) {
-                BaseURL baseURLAnn = (BaseURL) annotation;
-                String value = baseURLAnn.value();
-                if (value == null || value.trim().length() == 0) {
-                    continue;
-                }
-                String baseURL = value.trim();
-                baseMetaRequest.setUrl(baseURL);
-            } else {
-                BaseLifeCycle baseLifeCycle = annotation.annotationType().getAnnotation(BaseLifeCycle.class);
-                MethodLifeCycle methodLifeCycle = annotation.annotationType().getAnnotation(MethodLifeCycle.class);
-                if (baseLifeCycle != null || methodLifeCycle != null) {
-                    if (baseLifeCycle != null) {
-                        Class<? extends BaseAnnotationLifeCycle> interceptorClass = baseLifeCycle.value();
-                        if (interceptorClass != null) {
-                            BaseAnnotationLifeCycle baseInterceptor = interceptorFactory.getInterceptor(interceptorClass);
-                            baseInterceptor.onProxyHandlerInitialized(this, annotation);
-                        }
+            try {
+                final Annotation[] subAnnotations = annType.getAnnotations();
+                if (subAnnotations.length > 0) {
+                    outerChain.addFirst(annotation);
+                    try {
+                        processMetaAnnotations(subAnnotations, visitingPath, outerChain);
+                    } finally {
+                        outerChain.removeFirst();
                     }
-                    baseAnnotations.add(annotation);
                 }
+                applyBaseAnnotation(annotation, outerChain.isEmpty()
+                        ? Collections.<Annotation>emptyList()
+                        : new ArrayList<>(outerChain));
+            } finally {
+                visitingPath.remove(annType);
+            }
+        }
+    }
+
+    @SuppressWarnings({"deprecation", "unchecked"})
+    private void applyBaseAnnotation(final Annotation annotation, final List<Annotation> outerAnnotations) {
+        final Annotation effectiveAnnotation = ReflectUtils.synthesizeOverriddenAnnotation(annotation, outerAnnotations);
+        if (effectiveAnnotation instanceof BaseURL) {
+            final BaseURL baseURLAnn = (BaseURL) effectiveAnnotation;
+            final String value = baseURLAnn.value();
+            if (value == null || value.trim().length() == 0) {
+                return;
+            }
+            baseMetaRequest.setUrl(value.trim());
+        } else {
+            final Class<? extends Annotation> annType = effectiveAnnotation.annotationType();
+            final BaseLifeCycle baseLifeCycle = annType.getAnnotation(BaseLifeCycle.class);
+            final MethodLifeCycle methodLifeCycle = annType.getAnnotation(MethodLifeCycle.class);
+            if (baseLifeCycle != null || methodLifeCycle != null) {
+                if (baseLifeCycle != null) {
+                    final Class<? extends BaseAnnotationLifeCycle> interceptorClass = baseLifeCycle.value();
+                    if (interceptorClass != null) {
+                        final BaseAnnotationLifeCycle baseInterceptor = interceptorFactory.getInterceptor(interceptorClass);
+                        baseInterceptor.onProxyHandlerInitialized(this, effectiveAnnotation);
+                    }
+                }
+                baseAnnotations.add(effectiveAnnotation);
             }
         }
     }
@@ -162,8 +198,29 @@ public class InterfaceProxyHandler<T> implements InvocationHandler {
         for (Class<?> superClass : superClasses) {
             prepareBaseInfo(superClass);
         }
-        Annotation[] annotations = clazz.getAnnotations();
-        processBaseAnnotation(null, annotations);
+        final Annotation[] annotations = clazz.getAnnotations();
+        // 同接口严格遵循「父接口 -> 当前接口组合元注解 -> 当前接口直接注解」优先级，防止直接 @BaseRequest 被后方组合注解覆盖
+        for (final Annotation annotation : annotations) {
+            final Class<? extends Annotation> annType = annotation.annotationType();
+            if (isSystemMetaAnnotation(annType)) {
+                continue;
+            }
+            final Annotation[] subAnnotations = annType.getAnnotations();
+            if (subAnnotations.length > 0) {
+                final Set<Class<? extends Annotation>> visitingPath = new HashSet<>();
+                visitingPath.add(annType);
+                final Deque<Annotation> outerChain = new ArrayDeque<>();
+                outerChain.addFirst(annotation);
+                processMetaAnnotations(subAnnotations, visitingPath, outerChain);
+            }
+        }
+        for (final Annotation annotation : annotations) {
+            final Class<? extends Annotation> annType = annotation.annotationType();
+            if (isSystemMetaAnnotation(annType)) {
+                continue;
+            }
+            applyBaseAnnotation(annotation, Collections.<Annotation>emptyList());
+        }
     }
 
 

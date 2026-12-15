@@ -27,12 +27,27 @@ public class BaseRequestLifeCycle implements BaseAnnotationLifeCycle<BaseRequest
         final String baseUserAgent = annotation.userAgent();
         final String baseCharset = annotation.charset();
         final String baseSslProtocol = annotation.sslProtocol();
+        final String baseKeyStore = annotation.keyStore();
 
-        baseMetaRequest.setContentType(baseContentType);
-        baseMetaRequest.setContentEncoding(baseContentEncoding);
-        baseMetaRequest.setUserAgent(baseUserAgent);
-        baseMetaRequest.setCharset(baseCharset);
-        baseMetaRequest.setSslProtocol(baseSslProtocol);
+        // 仅在属性非空/非默认时增量写入 baseMetaRequest，避免多 @BaseRequest 叠加时后置默认空值抹掉先置配置
+        if (StringUtils.isNotBlank(baseContentType)) {
+            baseMetaRequest.setContentType(baseContentType);
+        }
+        if (StringUtils.isNotBlank(baseContentEncoding)) {
+            baseMetaRequest.setContentEncoding(baseContentEncoding);
+        }
+        if (StringUtils.isNotBlank(baseUserAgent)) {
+            baseMetaRequest.setUserAgent(baseUserAgent);
+        }
+        if (StringUtils.isNotBlank(baseCharset)) {
+            baseMetaRequest.setCharset(baseCharset);
+        }
+        if (StringUtils.isNotBlank(baseSslProtocol)) {
+            baseMetaRequest.setSslProtocol(baseSslProtocol);
+        }
+        if (StringUtils.isNotBlank(baseKeyStore)) {
+            baseMetaRequest.setKeyStore(baseKeyStore);
+        }
 
         final String[] headerArray = annotation.headers();
         final Integer baseTimeout = annotation.timeout() == -1 ? null : annotation.timeout();
@@ -43,24 +58,26 @@ public class BaseRequestLifeCycle implements BaseAnnotationLifeCycle<BaseRequest
         final Integer baseRetryCount = annotation.retryCount() == -1 ? null : annotation.retryCount();
         final Long baseMaxRetryInterval = annotation.maxRetryInterval();
 
-        if (headerArray != null) {
+        if (headerArray != null && headerArray.length > 0) {
             baseMetaRequest.setHeaders(headerArray);
         }
 
-        if (baseTimeout != null) {
+        if (baseTimeout != null && baseTimeout >= 0) {
             baseMetaRequest.setTimeout(baseTimeout);
         }
 
-        if (baseConnectTimeout != null) {
+        if (baseConnectTimeout != null && baseConnectTimeout >= 0) {
             baseMetaRequest.setConnectTimeout(baseConnectTimeout);
         }
 
-        if (baseReadTimeout != null) {
+        if (baseReadTimeout != null && baseReadTimeout >= 0) {
             baseMetaRequest.setReadTimeout(baseReadTimeout);
         }
 
-        baseMetaRequest.setRetryer(baseRetryerClass);
-        if (baseRetryCount != null &&baseRetryCount >= 0) {
+        if (baseRetryerClass != null && !Object.class.equals(baseRetryerClass)) {
+            baseMetaRequest.setRetryer(baseRetryerClass);
+        }
+        if (baseRetryCount != null && baseRetryCount >= 0) {
             baseMetaRequest.setRetryCount(baseRetryCount);
         }
         if (baseMaxRetryInterval != null && baseMaxRetryInterval >= 0) {
@@ -68,7 +85,9 @@ public class BaseRequestLifeCycle implements BaseAnnotationLifeCycle<BaseRequest
         }
 
         final Class<? extends Interceptor>[] baseInterceptorClasses = annotation.interceptor();
-        baseMetaRequest.setInterceptor(baseInterceptorClasses);
+        if (baseInterceptorClasses != null && baseInterceptorClasses.length > 0) {
+            baseMetaRequest.setInterceptor(baseInterceptorClasses);
+        }
 
     }
 }
