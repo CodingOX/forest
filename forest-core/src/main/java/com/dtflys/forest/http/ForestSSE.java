@@ -10,6 +10,7 @@ import com.dtflys.forest.exceptions.ForestNetworkException;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.interceptor.Interceptor;
 import com.dtflys.forest.interceptor.SSEInterceptor;
+import com.dtflys.forest.logging.MdcContextUtils;
 import com.dtflys.forest.reflection.MethodLifeCycleHandler;
 import com.dtflys.forest.sse.EventSource;
 import com.dtflys.forest.sse.ForestSSEListener;
@@ -1202,7 +1203,8 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
      */
     @Override
     public <R extends ForestSSE> R asyncListen(SSELinesMode linesMode) {
-        completableFuture = CompletableFuture.supplyAsync(() -> listen(linesMode));
+        completableFuture = CompletableFuture.supplyAsync(
+                MdcContextUtils.wrapSupplier(() -> listen(linesMode)));
         return (R) this;
     }
 
@@ -1230,7 +1232,8 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
      */
     @Override
     public <R extends ForestSSE> R asyncListen(SSELinesMode linesMode, ExecutorService pool) {
-        completableFuture = CompletableFuture.supplyAsync(() -> listen(linesMode), pool);
+        completableFuture = CompletableFuture.supplyAsync(
+                MdcContextUtils.wrapSupplier(() -> listen(linesMode)), pool);
         return (R) this;
     }
 

@@ -6,6 +6,7 @@ import com.dtflys.forest.http.ForestFuture
 import com.dtflys.forest.http.ForestRequest
 import com.dtflys.forest.http.ForestResponse
 import com.dtflys.forest.http.ForestResponseFactory
+import com.dtflys.forest.logging.MdcContextUtils
 import com.dtflys.forest.reflection.MethodLifeCycleHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,19 +39,30 @@ class KotlinCoroutineHttpExecutor (
     override fun execute(lifeCycleHandler: LifeCycleHandler?) {
         if (channel == null) {
             synchronized(this) {
-                channel = Channel(configuration.maxAsyncQueueSize ?: DEFAULT_MAX_COROUTINE_SIZE)
+                if (channel == null) {
+                    channel = Channel(configuration.maxAsyncQueueSize ?: DEFAULT_MAX_COROUTINE_SIZE)
+                }
             }
         }
+        val capturedMdc = MdcContextUtils.capture()
         val future: CompletableFuture<ForestResponse<Any>> = CompletableFuture()
         val forestFuture: ForestFuture<Any> = ForestFuture(request, future)
         handler.handleFuture(request, forestFuture)
 
         channel?.runBlock {
-            syncExecutor.execute(lifeCycleHandler)
-            val res: ForestResponse<Any>? = if (lifeCycleHandler is MethodLifeCycleHandler<*>) {
-                lifeCycleHandler.response as ForestResponse<Any>
-            } else null
-            future.complete(res)
+            val previousMdc = MdcContextUtils.apply(capturedMdc)
+            try {
+                syncExecutor.execute(lifeCycleHandler)
+                val res: ForestResponse<Any>? = if (lifeCycleHandler is MethodLifeCycleHandler<*>) {
+                    lifeCycleHandler.response as ForestResponse<Any>
+                } else null
+                future.complete(res)
+            } catch (ex: Throwable) {
+                future.completeExceptionally(ex)
+                throw ex
+            } finally {
+                MdcContextUtils.restore(previousMdc)
+            }
         }
     }
 
