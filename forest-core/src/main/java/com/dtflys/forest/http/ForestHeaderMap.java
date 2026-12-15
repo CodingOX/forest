@@ -25,6 +25,7 @@
 package com.dtflys.forest.http;
 
 import com.dtflys.forest.reflection.ForestVariable;
+import com.dtflys.forest.utils.StringUtils;
 
 import java.util.*;
 
@@ -122,23 +123,18 @@ public class ForestHeaderMap implements Map<String, String>, Cloneable {
     public String put(String key, String value) {
         final ForestHeader header = getHeader(key);
         if (header != null) {
-            if (header instanceof SimpleHeader) {
+            if (header instanceof ForestCookieHeader) {
+                headers.remove(header);
+                cookieHeader = null;
+                this.addHeader(key, value);
+            } else if (header instanceof SimpleHeader) {
                 ((SimpleHeader) header).setValue(value);
             } else {
                 this.remove(header);
                 this.addHeader(key, value);
             }
-        } else if ("Cookie".equalsIgnoreCase(key)) {
-            final ForestCookie cookie = ForestCookie.parse(hasURL.url().toURLString(), value);
-            if (cookie != null) {
-                addHeader(cookieHeader);
-            }
-        } else if ("Set-Cookie".equalsIgnoreCase(key)) {
-            final ForestCookie cookie = ForestCookie.parse(hasURL.url().toURLString(), value);
-            if (cookie != null) {
-                final ForestSetCookieHeader cookieHeader = ForestSetCookieHeader.fromSetCookie(hasURL, cookie);
-                addHeader(cookieHeader);
-            }
+        } else if ("Cookie".equalsIgnoreCase(key) || "Set-Cookie".equalsIgnoreCase(key)) {
+            this.addHeader(key, value);
         } else {
             final ForestHeader newHeader = new SimpleHeader(hasURL, key, ForestVariable.create(value));
             addHeader(newHeader);
@@ -162,6 +158,9 @@ public class ForestHeaderMap implements Map<String, String>, Cloneable {
             final ForestHeader header = headers.get(i);
             if (header.getName().equalsIgnoreCase(name)) {
                 final ForestHeader removedHeader = headers.remove(i);
+                if (removedHeader == cookieHeader) {
+                    cookieHeader = null;
+                }
                 return removedHeader.getValue();
             }
         }
@@ -379,9 +378,13 @@ public class ForestHeaderMap implements Map<String, String>, Cloneable {
             final ForestCookies cookies = ForestCookies.parse(value);
             if (cookies.size() > 0) {
                 addCookies(cookies);
+            } else if (StringUtils.isNotBlank(value)) {
+                // 非标准 Cookie 头（无有效 k=v 对时）原样保留，避免静默丢弃用户显式传入的 Header
+                addHeader(new SimpleHeader(hasURL, name, ForestVariable.create(value)));
             }
         } else if ("Set-Cookie".equalsIgnoreCase(name)) {
-            final ForestCookie cookie = ForestCookie.parse(hasURL.url().toURLString(), value);
+            final ForestURL url = hasURL != null ? hasURL.url() : null;
+            final ForestCookie cookie = ForestCookie.parse(url, System.currentTimeMillis(), value);
             if (cookie != null) {
                 final ForestSetCookieHeader cookieHeader = ForestSetCookieHeader.fromSetCookie(hasURL, cookie);
                 addHeader(cookieHeader);
@@ -473,7 +476,11 @@ public class ForestHeaderMap implements Map<String, String>, Cloneable {
     public void setHeader(String name, String value) {
         final ForestHeader header = getHeader(name);
         if (header != null) {
-            if (header instanceof SimpleHeader) {
+            if (header instanceof ForestCookieHeader) {
+                headers.remove(header);
+                cookieHeader = null;
+                addHeader(name, value);
+            } else if (header instanceof SimpleHeader) {
                 ((SimpleHeader) header).setValue(value);
             } else {
                 headers.remove(header);

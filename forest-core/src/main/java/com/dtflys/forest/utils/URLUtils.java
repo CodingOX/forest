@@ -88,13 +88,83 @@ public final class URLUtils {
     }
 
     /**
-     * 判断字符串是否为合法的IP地址
+     * 判断字符串是否为合法的IP地址（支持 IPv4、裸 IPv6 与带方括号的 IPv6 字面量）
      * 
      * @param ipAddress 需要被判断的IP地址字符串
      * @return {@code true}: 是合法的IP地址, {@code false}: 不是合法的IP地址
      */
     public static boolean isValidIPAddress(String ipAddress) {
+        if (StringUtils.isEmpty(ipAddress)) {
+            return false;
+        }
+        if (ipAddress.startsWith("[") && ipAddress.endsWith("]")) {
+            return isValidIPv6Address(ipAddress);
+        }
         return IP_ADDRESS_PATTERN.matcher(ipAddress).matches();
+    }
+
+    /**
+     * 判断字符串是否为合法的 IPv6 字面量（兼容 [::1] 与 ::1，纯字面量预检不触发 DNS 解析）
+     *
+     * @param host 主机名字符串
+     * @return {@code true}: 合法 IPv6 地址
+     */
+    public static boolean isValidIPv6Address(String host) {
+        if (StringUtils.isBlank(host)) {
+            return false;
+        }
+        String candidate = host.trim();
+        if (candidate.startsWith("[") && candidate.endsWith("]")) {
+            if (candidate.length() <= 2) {
+                return false;
+            }
+            candidate = candidate.substring(1, candidate.length() - 1);
+        }
+        int zoneIndex = candidate.indexOf('%');
+        String addrPart = zoneIndex >= 0 ? candidate.substring(0, zoneIndex) : candidate;
+        if (addrPart.isEmpty()) {
+            return false;
+        }
+        int colonCount = 0;
+        for (int i = 0; i < addrPart.length(); i++) {
+            char c = addrPart.charAt(i);
+            if (c == ':') {
+                colonCount++;
+            } else if (!((c >= '0' && c <= '9')
+                    || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F')
+                    || c == '.')) {
+                return false;
+            }
+        }
+        if (colonCount < 2) {
+            return false;
+        }
+        try {
+            return InetAddress.getByName(addrPart) != null;
+        } catch (UnknownHostException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 规范化写入 URL authority 的主机名：
+     * 裸 IPv6 地址（如 ::1、2001:db8::1）自动补充 RFC 3986 方括号为 [::1]；已带方括号或域名/IPv4 原样返回
+     *
+     * @param host 主机名
+     * @return 适合拼接到 URL authority 的主机名
+     */
+    public static String formatHostForAuthority(String host) {
+        if (StringUtils.isEmpty(host)) {
+            return host;
+        }
+        if (host.startsWith("[") && host.endsWith("]")) {
+            return host;
+        }
+        if (host.indexOf(':') >= 0 && isValidIPv6Address(host)) {
+            return "[" + host + "]";
+        }
+        return host;
     }
 
     /**
@@ -120,15 +190,24 @@ public final class URLUtils {
         if (mainDomain == null || subDomain == null) {
             return false;
         }
-        
-        if (mainDomain.equals(subDomain)) {
-            // 'a.com' 匹配 'a.com'
+        final String normalizedMain = mainDomain.toLowerCase(Locale.US);
+        final String normalizedSub = subDomain.toLowerCase(Locale.US);
+
+        if (normalizedMain.equals(normalizedSub)) {
+            // 'a.com' 匹配 'a.com'（忽略大小写）
             return true;
         }
 
-        if (mainDomain.endsWith(subDomain)
-                && mainDomain.charAt(mainDomain.length() - subDomain.length() - 1) == '.'
-                && !isValidIPAddress(mainDomain)) {
+        // 兼容 IPv6 不同书写形式（如 [::1] 与 ::1 / 0:0:0:0:0:0:0:1）
+        if (isValidIPv6Address(normalizedMain) && isValidIPv6Address(normalizedSub)) {
+            final String canonicalMain = getValidHost(normalizedMain);
+            final String canonicalSub = getValidHost(normalizedSub);
+            return canonicalMain != null && canonicalMain.equals(canonicalSub);
+        }
+
+        if (normalizedMain.endsWith(normalizedSub)
+                && normalizedMain.charAt(normalizedMain.length() - normalizedSub.length() - 1) == '.'
+                && !isValidIPAddress(normalizedMain)) {
             // 'a.com' 匹配 'www.a.com'
             return true;
         }
@@ -359,6 +438,9 @@ public final class URLUtils {
                 return null;
             }
         } else {
+            if (!isValidIPv6Address(host)) {
+                return null;
+            }
             InetAddress inetAddress = host.startsWith("[") && host.endsWith("]") ?
                     parseIPv6(host, 1, host.length() - 1) :
                     parseIPv6(host, 0, host.length());
@@ -400,34 +482,23 @@ public final class URLUtils {
         return true;
     }
 
-    private static Inet6Address parseIPv6(String ipv6Address, int start, int end) {
+    private static InetAddress parseIPv6(String ipv6Address, int start, int end) {
         return parseIPv6(ipv6Address.substring(start, end));
     }
 
-
-
     /**
-     * 将IPv6地址字符串转换为Inet6Address对象
+     * 将IPv6地址字符串转换为InetAddress对象（支持纯 IPv6 及 ::ffff:127.0.0.1 映射地址）
      * 
      * @param ipv6Address IPv6地址字符串（支持完整或压缩格式）
-     * @return Inet6Address对象
-     * @throws IllegalArgumentException 输入为空或解析失败
+     * @return InetAddress对象，非法时返回 {@code null}
      * @since 1.7.0
      */
-    private static Inet6Address parseIPv6(String ipv6Address) {
-        InetAddress inetAddress = null;
+    private static InetAddress parseIPv6(String ipv6Address) {
         try {
-            inetAddress = InetAddress.getByName(ipv6Address);
+            return InetAddress.getByName(ipv6Address);
         } catch (UnknownHostException e) {
-            throw new ForestRuntimeException(e);
+            return null;
         }
-
-        // 类型验证
-        if (!(inetAddress instanceof Inet6Address)) {
-            throw new IllegalArgumentException("输入的地址不是有效的IPv6格式");
-        }
-
-        return (Inet6Address) inetAddress;
     }
 
 

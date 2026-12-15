@@ -30,7 +30,8 @@ public class ForestSetCookieHeader extends SimpleHeader {
 
     @Override
     public ForestSetCookieHeader setValue(String value) {
-        final ForestCookie newCookie = ForestCookie.parse(hasURL.url().toURLString(), value);
+        final ForestURL url = hasURL != null ? hasURL.url() : null;
+        final ForestCookie newCookie = ForestCookie.parse(url, System.currentTimeMillis(), value);
         if (newCookie != null) {
             super.setValue(newCookie.toString());
             this.cookie = newCookie;

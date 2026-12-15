@@ -766,7 +766,7 @@ public class ForestURL implements MappingListener {
             builder.append(URLUtils.userInfoEncode(userInfo, "UTF-8")).append("@");
         }
         if (StringUtils.isNotEmpty(host)) {
-            builder.append(host);
+            builder.append(URLUtils.formatHostForAuthority(host));
         }
         if (URLUtils.isNotNonePort(port) &&
                 ((port != 80 && port != 443 && port > -1) ||

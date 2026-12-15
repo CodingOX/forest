@@ -232,6 +232,10 @@ public @interface OAuth2 {
          */
         HEADER("Authorization", "Bearer"),
         /**
+         * 请求头（无前缀）
+         */
+        HEADER_NO_PREFIX("Authorization", ""),
+        /**
          * 请求内容
          */
         URL("access_token", "");

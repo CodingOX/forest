@@ -6,6 +6,7 @@ import com.dtflys.forest.test.http.client.OAuth2Client;
 import com.dtflys.forest.test.mock.OAuth2MockServer;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -52,12 +53,21 @@ public class TestOAuth2Client extends ForestClientTest {
 */
 
     @Test
-    public void testPassword() {
+    public void testPassword() throws InterruptedException {
         server.enqueue(new MockResponse().setResponseCode(200).setBody(OAuth2MockServer.TOKEN_JSON));
         server.enqueue(new MockResponse().setResponseCode(200).setBody(OAuth2MockServer.EXPECTED));
         String result = oAuth2Client.testPassword();
         assertNotNull(result);
         assertEquals(OAuth2MockServer.EXPECTED, result);
+
+        // 跳过首次取 token 请求（或缓存命中时直接取业务请求），断言默认 HEADER 携带 Bearer 前缀
+        RecordedRequest lastReq = null;
+        RecordedRequest req;
+        while ((req = server.takeRequest(100, java.util.concurrent.TimeUnit.MILLISECONDS)) != null) {
+            lastReq = req;
+        }
+        assertNotNull(lastReq);
+        assertEquals("Bearer " + OAuth2MockServer.TOKEN, lastReq.getHeader("Authorization"));
     }
 
     @Test
@@ -96,6 +106,57 @@ public class TestOAuth2Client extends ForestClientTest {
         String result = oAuth2Client.testDefinitionOAuth2();
         assertNotNull(result);
         assertEquals(OAuth2MockServer.EXPECTED, result);
+    }
+
+    @Test
+    public void testPasswordTokenAtHeaderNoPrefix() throws InterruptedException {
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(OAuth2MockServer.TOKEN_JSON));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(OAuth2MockServer.EXPECTED));
+        String result = oAuth2Client.testPasswordTokenAtHeaderNoPrefix();
+        assertNotNull(result);
+        assertEquals(OAuth2MockServer.EXPECTED, result);
+
+        RecordedRequest lastReq = null;
+        RecordedRequest req;
+        while ((req = server.takeRequest(100, java.util.concurrent.TimeUnit.MILLISECONDS)) != null) {
+            lastReq = req;
+        }
+        assertNotNull(lastReq);
+        assertEquals(OAuth2MockServer.TOKEN, lastReq.getHeader("Authorization"));
+    }
+
+    @Test
+    public void testPasswordTokenAtHeaderNoPrefixCustomVar() throws InterruptedException {
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(OAuth2MockServer.TOKEN_JSON));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(OAuth2MockServer.EXPECTED));
+        String result = oAuth2Client.testPasswordTokenAtHeaderNoPrefixCustomVar();
+        assertNotNull(result);
+        assertEquals(OAuth2MockServer.EXPECTED, result);
+
+        RecordedRequest lastReq = null;
+        RecordedRequest req;
+        while ((req = server.takeRequest(100, java.util.concurrent.TimeUnit.MILLISECONDS)) != null) {
+            lastReq = req;
+        }
+        assertNotNull(lastReq);
+        assertEquals(OAuth2MockServer.TOKEN, lastReq.getHeader("X-Access-Token"));
+    }
+
+    @Test
+    public void testPasswordTokenAtHeaderNoPrefixOverride() throws InterruptedException {
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(OAuth2MockServer.TOKEN_JSON));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(OAuth2MockServer.EXPECTED));
+        String result = oAuth2Client.testPasswordTokenAtHeaderNoPrefixOverride();
+        assertNotNull(result);
+        assertEquals(OAuth2MockServer.EXPECTED, result);
+
+        RecordedRequest lastReq = null;
+        RecordedRequest req;
+        while ((req = server.takeRequest(100, java.util.concurrent.TimeUnit.MILLISECONDS)) != null) {
+            lastReq = req;
+        }
+        assertNotNull(lastReq);
+        assertEquals("Token " + OAuth2MockServer.TOKEN, lastReq.getHeader("Authorization"));
     }
 
 }

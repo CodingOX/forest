@@ -85,4 +85,54 @@ public interface OAuth2Client {
     )
     @GetRequest(url = "http://localhost:${port}/auth/test/password")
     String testDefinitionOAuth2();
+
+    /**
+     * 测试通过 Header 传输无前缀 Token（HEADER_NO_PREFIX）
+     */
+    @OAuth2(
+            tokenUri = "http://localhost:${port}/auth/oauth/token/header_no_prefix",
+            clientId = "password",
+            clientSecret = "123456",
+            grantType = OAuth2.GrantType.PASSWORD,
+            scope = "any",
+            username = "root",
+            password = "123456",
+            tokenAt = OAuth2.TokenAt.HEADER_NO_PREFIX
+    )
+    @GetRequest(url = "http://localhost:${port}/auth/test/password_header_no_prefix")
+    String testPasswordTokenAtHeaderNoPrefix();
+
+    /**
+     * 测试 HEADER_NO_PREFIX 配合自定义 Header 变量名
+     */
+    @OAuth2(
+            tokenUri = "http://localhost:${port}/auth/oauth/token/header_no_prefix_custom_var",
+            clientId = "password",
+            clientSecret = "123456",
+            grantType = OAuth2.GrantType.PASSWORD,
+            scope = "any",
+            username = "root",
+            password = "123456",
+            tokenAt = OAuth2.TokenAt.HEADER_NO_PREFIX,
+            tokenVariable = "X-Access-Token"
+    )
+    @GetRequest(url = "http://localhost:${port}/auth/test/password_header_no_prefix_custom_var")
+    String testPasswordTokenAtHeaderNoPrefixCustomVar();
+
+    /**
+     * 测试 HEADER_NO_PREFIX 下显式 tokenPrefix 仍可覆盖默认空前缀
+     */
+    @OAuth2(
+            tokenUri = "http://localhost:${port}/auth/oauth/token/header_no_prefix_override",
+            clientId = "password",
+            clientSecret = "123456",
+            grantType = OAuth2.GrantType.PASSWORD,
+            scope = "any",
+            username = "root",
+            password = "123456",
+            tokenAt = OAuth2.TokenAt.HEADER_NO_PREFIX,
+            tokenPrefix = "Token"
+    )
+    @GetRequest(url = "http://localhost:${port}/auth/test/password_header_no_prefix_override")
+    String testPasswordTokenAtHeaderNoPrefixOverride();
 }
