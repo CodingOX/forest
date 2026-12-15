@@ -23,7 +23,7 @@
 
     <dependencyManagement>
         <dependencies>
-            <!-- 优先于 Boot 3 BOM 锁定安全补丁版本，确保 json-path/json-smart/okio 不被回退 -->
+            <!-- 优先于 Boot 3 BOM 锁定安全补丁版本，确保 json-path/json-smart/okhttp/okio 不被回退 -->
             <dependency>
                 <groupId>com.jayway.jsonpath</groupId>
                 <artifactId>json-path</artifactId>
@@ -37,8 +37,22 @@
             </dependency>
 
             <dependency>
+                <groupId>com.squareup.okhttp3</groupId>
+                <artifactId>okhttp-bom</artifactId>
+                <version>${okhttp.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <dependency>
                 <groupId>com.squareup.okio</groupId>
                 <artifactId>okio</artifactId>
+                <version>${okio.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>com.squareup.okio</groupId>
+                <artifactId>okio-jvm</artifactId>
                 <version>${okio.version}</version>
             </dependency>
 

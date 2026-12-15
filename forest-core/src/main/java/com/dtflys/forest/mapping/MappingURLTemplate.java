@@ -10,6 +10,7 @@ import com.dtflys.forest.http.*;
 import com.dtflys.forest.reflection.ForestMethod;
 import com.dtflys.forest.utils.ForestCache;
 import com.dtflys.forest.utils.StringUtils;
+import com.dtflys.forest.utils.URLUtils;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
@@ -170,21 +171,51 @@ public class MappingURLTemplate extends MappingTemplate {
                 int queryIndex = exprVal.indexOf('?');
                 renderedQuery = ref == null && queryIndex >= 0 && (queryIndex < refIndex || refIndex < 0);
 
-                String baseUrl = exprVal;
-                if (renderedQuery) {
-                    baseUrl = exprVal.substring(0, queryIndex);
-                } else if (host != null && !nextIsPort && port == null && path == null) {
+                String baseUrl = renderedQuery ? exprVal.substring(0, queryIndex) : exprVal;
+                // 若动态变量在主机位直接传入裸 IPv6 地址（如 http://{host}:{port} 中 host="::1"），自动补全方括号以防冒号误拆
+                if (!(expr instanceof MappingString)
+                        && !renderedPath && !nextIsPort && scheme != null && host == null
+                        && !baseUrl.startsWith("[") && URLUtils.isValidIPv6Address(baseUrl)) {
+                    baseUrl = "[" + baseUrl + "]";
+                }
+                if (!baseUrl.isEmpty() && host != null && !nextIsPort && port == null && path == null) {
                     baseUrl = host + baseUrl;
                     host = null;
-                    urlBuilder = new StringBuilder(scheme).append("//");
+                    urlBuilder = new StringBuilder(scheme != null ? scheme + "://" : "");
                 }
                 urlBuilder.append(baseUrl);
                 char[] baseUrlChars = baseUrl.toCharArray();
                 int baseLen = baseUrlChars.length;
                 char ch;
                 StringBuilder subBuilder = new StringBuilder();
+                boolean inBracket = false;
                 for (int pathCharIndex = 0 ; pathCharIndex < baseLen; pathCharIndex++) {
                     ch = baseUrlChars[pathCharIndex];
+                    // IPv6 主机字面量 [...] 保护：括号内冒号一律归入主机，不参与协议/端口/userInfo 拆分
+                    if (!renderedPath && ch == '[' && !inBracket && subBuilder.length() == 0 && host == null && !nextIsPort) {
+                        inBracket = true;
+                        subBuilder.append(ch);
+                        if (pathCharIndex + 1 == baseLen && scheme != null) {
+                            host = subBuilder.toString();
+                            subBuilder = new StringBuilder();
+                        }
+                        continue;
+                    }
+                    if (inBracket) {
+                        subBuilder.append(ch);
+                        if (ch == ']') {
+                            inBracket = false;
+                            if (pathCharIndex + 1 == baseLen && scheme != null && host == null) {
+                                host = subBuilder.toString();
+                                subBuilder = new StringBuilder();
+                            }
+                        } else if (pathCharIndex + 1 == baseLen && scheme != null && host == null) {
+                            // 跨模板片段（如 http://[{host}]:8080）暂存未闭合的 IPv6 前缀，待下一片段拼接闭合
+                            host = subBuilder.toString();
+                            subBuilder = new StringBuilder();
+                        }
+                        continue;
+                    }
                     if (!renderedPath && ch == ':') {
                         if (scheme == null && pathCharIndex + 1 < baseLen
                                 && baseUrlChars[pathCharIndex + 1] == '/') {
@@ -204,7 +235,16 @@ public class MappingURLTemplate extends MappingTemplate {
                             }
                             continue;
                         }
-                        if (scheme != null && host == null) {
+                        if (scheme == null && host == null
+                                && subBuilder.length() > 2
+                                && subBuilder.charAt(0) == '['
+                                && subBuilder.charAt(subBuilder.length() - 1) == ']'
+                                && URLUtils.isValidIPv6Address(subBuilder.toString())) {
+                            // 无协议的 IPv6 带端口形式（如 [::1]:8080/path）
+                            host = subBuilder.toString();
+                            subBuilder = new StringBuilder();
+                            nextIsPort = true;
+                        } else if (scheme != null && host == null) {
                             // 解析地址部分
                             boolean hasNext = pathCharIndex + 1 < baseLen;
                             if (!hasNext || (hasNext && Character.isDigit(baseUrlChars[pathCharIndex + 1]))) {
@@ -236,6 +276,8 @@ public class MappingURLTemplate extends MappingTemplate {
                         }
                         if (nextIsPort) {
                             userInfo.append(':');
+                            // 纯数字密码后遇到 '@' 时必须复位端口状态，防止后续主机（含 IPv6）被误当成端口
+                            nextIsPort = false;
                         }
                         userInfo.append(subBuilder);
                         subBuilder = new StringBuilder();
@@ -252,8 +294,13 @@ public class MappingURLTemplate extends MappingTemplate {
                                 pathCharIndex--;
                                 renderedPath = true;
                             }
-                        } else if (scheme != null && host == null) {
-                            // 解析地址部分
+                        } else if ((scheme != null && host == null)
+                                || (scheme == null && host == null && !renderedPath && ch == '/'
+                                    && subBuilder.length() > 2
+                                    && subBuilder.charAt(0) == '['
+                                    && subBuilder.charAt(subBuilder.length() - 1) == ']'
+                                    && URLUtils.isValidIPv6Address(subBuilder.toString()))) {
+                            // 解析地址部分（含无协议 IPv6 路径形式如 [::1]/path）
                             host = subBuilder.toString();
                             subBuilder = new StringBuilder();
                             if (ch == '/') {
@@ -305,29 +352,58 @@ public class MappingURLTemplate extends MappingTemplate {
             if (scheme == null) {
                 String urlStr = urlBuilder.toString();
                 if (!urlStr.startsWith("/")) {
-                    String[] urlStrGroup = urlStr.split(":");
-                    if (urlStrGroup.length > 1) {
-                        String urlGroup0 = urlStrGroup[0];
-                        String urlGroup1 = urlStrGroup[1];
-                        try {
-                            port = Integer.valueOf(urlGroup1);
-                            host = urlGroup0;
-                        } catch (Throwable th) {
+                    if (urlStr.startsWith("[")) {
+                        // 无协议纯 IPv6 主机（如 [::1] 或 [::1]:8080）
+                        int closeBracketIdx = urlStr.indexOf(']');
+                        if (closeBracketIdx > 1) {
+                            String ipv6Candidate = urlStr.substring(0, closeBracketIdx + 1);
+                            if (URLUtils.isValidIPv6Address(ipv6Candidate)) {
+                                if (closeBracketIdx + 1 == urlStr.length()) {
+                                    host = ipv6Candidate;
+                                } else if (urlStr.charAt(closeBracketIdx + 1) == ':') {
+                                    try {
+                                        port = Integer.valueOf(urlStr.substring(closeBracketIdx + 2));
+                                        host = ipv6Candidate;
+                                    } catch (Throwable th) {
+                                        if (path == null) {
+                                            path = new StringBuilder();
+                                        }
+                                        path.append(builder);
+                                    }
+                                }
+                            }
+                        }
+                        if (host == null) {
                             if (path == null) {
                                 path = new StringBuilder();
                             }
                             path.append(builder);
                         }
                     } else {
-                        String urlGroup0 = urlStrGroup[0];
-                        if (urlGroup0.equals("localhost") ||
-                                urlGroup0.matches("^(((\\d)|([1-9]\\d)|(1\\d{2})|(2[0-4]\\d)|(25[0-5]))\\.){3}((\\d)|([1-9]\\d)|(1\\d{2})|(2[0-4]\\d)|(25[0-5]))$")) {
-                            host = urlGroup0;
-                        } else {
-                            if (path == null) {
-                                path = new StringBuilder();
+                        String[] urlStrGroup = urlStr.split(":");
+                        if (urlStrGroup.length > 1) {
+                            String urlGroup0 = urlStrGroup[0];
+                            String urlGroup1 = urlStrGroup[1];
+                            try {
+                                port = Integer.valueOf(urlGroup1);
+                                host = urlGroup0;
+                            } catch (Throwable th) {
+                                if (path == null) {
+                                    path = new StringBuilder();
+                                }
+                                path.append(builder);
                             }
-                            path.append(builder);
+                        } else {
+                            String urlGroup0 = urlStrGroup[0];
+                            if (urlGroup0.equals("localhost") ||
+                                    urlGroup0.matches("^(((\\d)|([1-9]\\d)|(1\\d{2})|(2[0-4]\\d)|(25[0-5]))\\.){3}((\\d)|([1-9]\\d)|(1\\d{2})|(2[0-4]\\d)|(25[0-5]))$")) {
+                                host = urlGroup0;
+                            } else {
+                                if (path == null) {
+                                    path = new StringBuilder();
+                                }
+                                path.append(builder);
+                            }
                         }
                     }
                 }

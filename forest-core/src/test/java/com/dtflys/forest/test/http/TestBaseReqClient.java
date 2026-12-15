@@ -14,6 +14,7 @@ import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 
 import static com.dtflys.forest.mock.MockServerRequest.mockRequest;
@@ -182,9 +183,26 @@ public class TestBaseReqClient extends ForestClientTest {
     }
 
     @Test
-    public void testBaidu() {
-        String ret = baseURLClient.baidu();
-        assertThat(ret).isNotBlank();
+    public void testBaidu() throws IOException {
+        // 验证方法上的绝对 URL 不会继承接口 @Address(basePath) 的 host/port，且离线执行不依赖公网
+        ForestRequest<String> request = baseURLClient.baidu();
+        assertThat(request.getUrl()).isEqualTo("http://www.baidu.com");
+        assertThat(request.getPort()).isEqualTo(80);
+
+        MockWebServer overrideServer = new MockWebServer();
+        overrideServer.start();
+        try {
+            overrideServer.enqueue(new MockResponse().setBody(EXPECTED));
+            configuration.setVariableValue("overridePort", overrideServer.getPort());
+            String ret = baseURLClient.overrideBasePath();
+            assertThat(ret).isEqualTo(EXPECTED);
+            assertThat(server.getRequestCount()).isZero();
+            mockRequest(overrideServer)
+                    .assertMethodEquals("GET")
+                    .assertPathEquals("/override");
+        } finally {
+            overrideServer.shutdown();
+        }
     }
 
     @Test

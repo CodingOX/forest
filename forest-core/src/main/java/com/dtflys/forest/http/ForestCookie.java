@@ -39,6 +39,7 @@ import java.text.SimpleDateFormat;
 import java.time.Duration;
 import java.util.Date;
 import java.util.Locale;
+import java.util.Objects;
 
 
 /**
@@ -49,17 +50,15 @@ import java.util.Locale;
  */
 public class ForestCookie implements Cloneable, Serializable {
 
-    private final static SimpleDateFormat EXPIRES_DATE_FORMAT =
-            new SimpleDateFormat(DatePattern.HTTP_DATETIME_PATTERN, Locale.ENGLISH);
-
-    private final static SimpleDateFormat EXPIRES_DATE_FORMAT2 =
-            new SimpleDateFormat("EEE, dd-MMM-yyyy HH:mm:ss z", Locale.ENGLISH);
-
-    private final static SimpleDateFormat EXPIRES_DATE_FORMAT3 =
-            new SimpleDateFormat("EEE, dd/MMM/yyyy HH:mm:ss z", Locale.ENGLISH);
-
-    private final static SimpleDateFormat EXPIRES_DATE_FORMAT4 =
-            new SimpleDateFormat("EEE, dd\\MMM\\yyyy HH:mm:ss z", Locale.ENGLISH);
+    /**
+     * 使用 ThreadLocal 隔离 SimpleDateFormat，避免多线程并发解析 Set-Cookie Expires 时抛出异常或日期错乱
+     */
+    private static final ThreadLocal<SimpleDateFormat[]> EXPIRES_DATE_FORMATS = ThreadLocal.withInitial(() -> new SimpleDateFormat[] {
+            new SimpleDateFormat(DatePattern.HTTP_DATETIME_PATTERN, Locale.ENGLISH),
+            new SimpleDateFormat("EEE, dd-MMM-yyyy HH:mm:ss z", Locale.ENGLISH),
+            new SimpleDateFormat("EEE, dd/MMM/yyyy HH:mm:ss z", Locale.ENGLISH),
+            new SimpleDateFormat("EEE, dd\\MMM\\yyyy HH:mm:ss z", Locale.ENGLISH)
+    });
 
 
 
@@ -166,16 +165,8 @@ public class ForestCookie implements Cloneable, Serializable {
             throw new IllegalArgumentException("Cookie name cannot be empty");
         }
 
-        if (!isValidCookieName(name) ||
-                "Max-Age".equalsIgnoreCase(name) ||
-                "Expires".equalsIgnoreCase(name) ||
-                "Domain".equalsIgnoreCase(name) ||
-                "Path".equalsIgnoreCase(name) ||
-                "Secure".equalsIgnoreCase(name) ||
-                "HttpOnly".equalsIgnoreCase(name) ||
-                "HostOnly".equalsIgnoreCase(name) ||
-                "Version".equalsIgnoreCase(name) ||
-                name.startsWith("$")) {
+        // 作为 HTTP 客户端仅校验非法控制字符，不再将上游自定义 Cookie 名（如 $ 前缀等）误判为无效
+        if (!isValidCookieName(name)) {
             throw new IllegalArgumentException("Cookie name is invalid");
         }
 
@@ -191,6 +182,28 @@ public class ForestCookie implements Cloneable, Serializable {
         this.httpOnly = httpOnly;
         this.hostOnly = hostOnly;
         this.persistent = persistent;
+    }
+
+    /**
+     * 判断名称是否为 Set-Cookie 协议保留属性名（用于在解析 Cookie 头时安全跳过误带入的属性段）
+     *
+     * @param name 名称
+     * @return {@code true}: 属于 Set-Cookie 保留属性名
+     */
+    public static boolean isReservedAttributeName(String name) {
+        if (StringUtils.isEmpty(name)) {
+            return false;
+        }
+        return "Max-Age".equalsIgnoreCase(name)
+                || "Expires".equalsIgnoreCase(name)
+                || "Domain".equalsIgnoreCase(name)
+                || "Path".equalsIgnoreCase(name)
+                || "Secure".equalsIgnoreCase(name)
+                || "HttpOnly".equalsIgnoreCase(name)
+                || "HostOnly".equalsIgnoreCase(name)
+                || "Version".equalsIgnoreCase(name)
+                || "Comment".equalsIgnoreCase(name)
+                || "SameSite".equalsIgnoreCase(name);
     }
 
     private static boolean isValidCookieName(String value) {
@@ -461,6 +474,12 @@ public class ForestCookie implements Cloneable, Serializable {
 
 
     public static boolean matchPath(String cookiePath, String urlPath) {
+        if (StringUtils.isEmpty(urlPath)) {
+            urlPath = "/";
+        }
+        if (StringUtils.isEmpty(cookiePath)) {
+            cookiePath = "/";
+        }
         if (urlPath.equals(cookiePath)) {
             return true;
         }
@@ -580,34 +599,44 @@ public class ForestCookie implements Cloneable, Serializable {
             final String name = nameValue[0].trim();
             final String value = nameValue.length > 1 ? nameValue[1].trim() : "";
             if ("Max-Age".equalsIgnoreCase(name)) {
-                final long maxAgeValue = parseMaxAge(value);
-                maxAge = maxAgeValue < 0 ? null : Duration.ofSeconds(maxAgeValue);
-                persistent = true;
-            } else if ("Expires".equalsIgnoreCase(name)) {
                 try {
-                    final Date date = parseExpires(value);
-                    if (date != null) {
-                        expiresAt = date.getTime();
-                        persistent = true;
-                    }
-                } catch (Throwable th) {
-                    throw new ForestRuntimeException(th);
+                    final long maxAgeValue = parseMaxAge(value);
+                    maxAge = maxAgeValue < 0 ? null : Duration.ofSeconds(maxAgeValue);
+                    persistent = true;
+                } catch (NumberFormatException ignored) {
+                    // 按 RFC 6265 §5.2.2 忽略非法 Max-Age 属性，避免中断整个响应解析
+                }
+            } else if ("Expires".equalsIgnoreCase(name)) {
+                final Date date = parseExpires(value);
+                if (date != null) {
+                    expiresAt = date.getTime();
+                    persistent = true;
                 }
             } else if ("Domain".equalsIgnoreCase(name)) {
-                domain = parseDomain(value);
-                hostOnly = false;
+                final String parsedDomain = parseDomain(value);
+                if (parsedDomain != null) {
+                    domain = parsedDomain;
+                    hostOnly = false;
+                }
             } else if ("Path".equalsIgnoreCase(name)) {
-                path = value;
+                if (StringUtils.isNotEmpty(value)) {
+                    path = value;
+                }
             } else if ("Secure".equalsIgnoreCase(name)) {
                 secure = true;
             } else if ("Version".equalsIgnoreCase(name)) {
-                version = Integer.parseInt(value);
+                try {
+                    version = Integer.parseInt(value);
+                } catch (NumberFormatException ignored) {
+                }
             } else if ("Comment".equalsIgnoreCase(name)) {
                 comment = value;
             } else if ("HttpOnly".equalsIgnoreCase(name)) {
                 httpOnly = true;
             } else if ("HostOnly".equalsIgnoreCase(name)) {
                 hostOnly = true;
+            } else if ("SameSite".equalsIgnoreCase(name)) {
+                // 识别 SameSite 扩展属性，避免在畸形 Set-Cookie 首段被误当成 Cookie 名
             } else if (i == 0) {
                 if (StringUtils.isEmpty(value) && !pair.contains("=")) {
                     return null;
@@ -617,17 +646,19 @@ public class ForestCookie implements Cloneable, Serializable {
             }
         }
 
-        if (StringUtils.isEmpty(cookieName)) {
+        if (StringUtils.isEmpty(cookieName) || !isValidCookieName(cookieName)) {
             return null;
         }
 
         if (url != null) {
             String urlHost = url.getHost();
-            if (domain == null) {
-                domain = urlHost;
-            }
-            if (!URLUtils.matchDomain(urlHost, domain)) {
-                return null;
+            if (StringUtils.isNotEmpty(urlHost)) {
+                if (domain == null) {
+                    domain = urlHost;
+                }
+                if (!URLUtils.matchDomain(urlHost, domain)) {
+                    return null;
+                }
             }
         }
         
@@ -660,39 +691,25 @@ public class ForestCookie implements Cloneable, Serializable {
     }
 
     private static String parseDomain(String s) {
-        if (s.endsWith(".")) {
-            throw new IllegalArgumentException();
-        } else {
-            if (s.startsWith(".")) {
-                s = s.substring(1);
-            }
-
-            String canonicalDomain = URLUtils.getValidHost(s);
-            if (canonicalDomain == null) {
-                throw new IllegalArgumentException();
-            } else {
-                return canonicalDomain;
-            }
+        if (StringUtils.isBlank(s) || s.endsWith(".")) {
+            return null;
         }
+        if (s.startsWith(".")) {
+            s = s.substring(1);
+        }
+        if (StringUtils.isBlank(s)) {
+            return null;
+        }
+        return URLUtils.getValidHost(s);
     }
 
     private static Date parseExpires(String s) {
-        if (s.length() > 4 && s.charAt(3) == ',') {
-            try {
-                return EXPIRES_DATE_FORMAT.parse(s);
-            } catch (ParseException e) {
+        if (s != null && s.length() > 4 && s.charAt(3) == ',') {
+            final SimpleDateFormat[] formats = EXPIRES_DATE_FORMATS.get();
+            for (SimpleDateFormat format : formats) {
                 try {
-                    return EXPIRES_DATE_FORMAT2.parse(s);
-                } catch (ParseException ex) {
-                    try {
-                        return EXPIRES_DATE_FORMAT3.parse(s);
-                    } catch (ParseException exc) {
-                        try {
-                            return EXPIRES_DATE_FORMAT4.parse(s);
-                        } catch (ParseException parseException) {
-                            return null;
-                        }
-                    }
+                    return format.parse(s);
+                } catch (ParseException ignored) {
                 }
             }
         }
@@ -825,9 +842,9 @@ public class ForestCookie implements Cloneable, Serializable {
             return false;
         }
         final ForestCookie other = (ForestCookie) obj;
-        return other.domain.equals(domain) &&
-                other.path.equals(path) &&
-                other.name.equals(name);
+        return Objects.equals(other.domain, domain) &&
+                Objects.equals(other.path, path) &&
+                Objects.equals(other.name, name);
     }
 
     /**

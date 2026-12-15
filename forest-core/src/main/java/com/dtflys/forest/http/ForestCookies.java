@@ -103,6 +103,10 @@ public class ForestCookies implements Iterable<ForestCookie> {
             }
             final String name = nameValue[0].trim();
             final String value = nameValue[1].trim();
+            // 跳过空键与 Set-Cookie 保留属性段（如用户直接把上游 Set-Cookie: JSESSIONID=xxx; Path=/; HttpOnly 写入 Cookie 头）
+            if (StringUtils.isEmpty(name) || ForestCookie.isReservedAttributeName(name)) {
+                continue;
+            }
             final ForestCookie cookie = new ForestCookie(name, value);
             cookies.addCookie(cookie);
         }

@@ -102,9 +102,11 @@ public class OkHttp3LogBodyMessage implements LogBodyMessage {
                 final List<MultipartBody.Part> parts = multipartBody.parts();
                 for (final MultipartBody.Part part : parts) {
                     final RequestBody partBody = part.body();
-                    final List<String> disposition = part.headers().values("Content-Disposition");
+                    final List<String> disposition = part.headers() != null
+                            ? part.headers().values("Content-Disposition")
+                            : null;
                     builder.append("\n             -- [")
-                            .append(disposition.get(0));
+                            .append(disposition != null && !disposition.isEmpty() ? disposition.get(0) : "");
                     final MediaType partMediaType = partBody.contentType();
                     if (partMediaType == null) {
                         builder.append("; content-type=\"")

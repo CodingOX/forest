@@ -3164,7 +3164,8 @@ public class TestGenericForestClient extends ForestClientTest {
 
     @Test
     public void testRequest_head_query_keys() {
-        server.enqueue(new MockResponse().setBody(EXPECTED));
+        // HEAD 响应不得包含消息体，避免污染共享 HttpClient 连接池
+        server.enqueue(new MockResponse().setHeader("Content-Length", "0"));
         Forest.head("http://localhost:{}", server.getPort())
                 .addHeader(ForestHeader.USER_AGENT, "forest")
                 .addQuery("a", 1)

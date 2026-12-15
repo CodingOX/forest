@@ -23,7 +23,7 @@
 
     <dependencyManagement>
         <dependencies>
-            <!-- 优先于 Boot 2.7 BOM 锁定安全补丁版本，避免反向降级 json-path/json-smart/okio/snakeyaml -->
+            <!-- 优先于 Boot 2.7 BOM 锁定版本，避免反向降级 json-path/json-smart/okhttp(4.9.3)/okio/kotlin(1.6.21)/snakeyaml -->
             <dependency>
                 <groupId>com.jayway.jsonpath</groupId>
                 <artifactId>json-path</artifactId>
@@ -35,9 +35,28 @@
                 <version>${json-smart.version}</version>
             </dependency>
             <dependency>
+                <groupId>com.squareup.okhttp3</groupId>
+                <artifactId>okhttp-bom</artifactId>
+                <version>${okhttp.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
                 <groupId>com.squareup.okio</groupId>
                 <artifactId>okio</artifactId>
                 <version>${okio.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.squareup.okio</groupId>
+                <artifactId>okio-jvm</artifactId>
+                <version>${okio.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.jetbrains.kotlin</groupId>
+                <artifactId>kotlin-bom</artifactId>
+                <version>${kotlin.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
             </dependency>
             <dependency>
                 <groupId>org.yaml</groupId>
@@ -209,15 +228,6 @@
                 <directory>src/main/resources</directory>
             </testResource>
         </testResources>
-
-        <plugins>
-            <plugin>
-                <groupId>org.springframework.boot</groupId>
-                <artifactId>spring-boot-maven-plugin</artifactId>
-                <version>${spring-boot-maven-plugin.version}</version>
-                
-            </plugin>
-        </plugins>
     </build>
 
 

@@ -123,9 +123,6 @@ public class TestGetClient extends ForestClientTest {
 
     @Test
     public void testGet2() {
-        String res = getClient.simpleGet2();
-        System.out.println(res);
-/*
         server.enqueue(new MockResponse().setBody(EXPECTED));
         assertThat(getClient.simpleGet2())
                 .isNotNull()
@@ -133,7 +130,6 @@ public class TestGetClient extends ForestClientTest {
         mockRequest(server)
                 .assertPathEquals("/hello/user")
                 .assertQueryEquals("username", "foo");
-*/
     }
 
     public interface PerformanceClient {
@@ -219,7 +215,7 @@ public class TestGetClient extends ForestClientTest {
             Request.Builder builder = new Request.Builder();
             Request request = builder.url("http://localhost:" + server.getPort() + "/abc")
                     .header("Accept", "text/plain")
-                    .method("POST", RequestBody.create(mediaType, "username=foo".getBytes(StandardCharsets.UTF_8)))
+                    .method("POST", RequestBody.create("username=foo".getBytes(StandardCharsets.UTF_8), mediaType))
                     .build();
             Call call = client.newCall(request);
             try {

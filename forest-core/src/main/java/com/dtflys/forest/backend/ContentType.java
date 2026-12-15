@@ -48,19 +48,26 @@ public class ContentType {
     }
 
     public ContentType(String contentType, Charset defaultCharset) {
+        if (contentType == null) {
+            this.type = null;
+            this.subType = null;
+            this.charset = defaultCharset != null ? defaultCharset : StandardCharsets.UTF_8;
+            return;
+        }
         final String[] group = contentType.split(";");
         final String cty = group[0].trim();
-        final String[] strs = cty.split("/");
-        this.type = strs[0];
+        final String[] strs = cty.split("/", 2);
+        this.type = strs[0].trim();
         if (strs.length > 1) {
-            this.subType = strs[1];
+            this.subType = strs[1].trim();
         } else {
             this.subType = null;
         }
         if (group.length > 1) {
             for (int i = 1; i < group.length; i++) {
-                final String chartExpr = group[1];
-                final String[] expr = chartExpr.split("=");
+                // 按循环下标 i 逐段解析参数，修复原先写死 group[1] 导致第 2 个及以后参数（如 charset）丢失的问题
+                final String chartExpr = group[i];
+                final String[] expr = chartExpr.split("=", 2);
                 if (expr.length > 1) {
                     parameters.put(expr[0], expr[1]);
                     final String charsetLabel = expr[0].trim();
@@ -84,6 +91,9 @@ public class ContentType {
         return type;
     }
 
+    public String getSubType() {
+        return subType;
+    }
 
     public String getRawCharset() {
         return rawCharset;
