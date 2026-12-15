@@ -4,7 +4,9 @@ import com.dtflys.forest.utils.ForestDataType;
 import com.dtflys.forest.utils.StringUtils;
 
 import java.nio.charset.Charset;
+import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.StandardCharsets;
+import java.nio.charset.UnsupportedCharsetException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -76,7 +78,11 @@ public class ContentType {
                         if (StringUtils.isNotEmpty(charsetValue)) {
                             this.hasDefinedCharset = true;
                             this.rawCharset = charsetValue;
-                            this.charset = Charset.forName(charsetValue);
+                            try {
+                                this.charset = Charset.forName(charsetValue);
+                            } catch (IllegalCharsetNameException | UnsupportedCharsetException ignored) {
+                                // 非法或当前 JVM 不支持的 charset 回退到 defaultCharset，避免响应解析抛异常中断
+                            }
                         }
                     }
                 }

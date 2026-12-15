@@ -96,21 +96,53 @@ public class ForestCookies implements Iterable<ForestCookie> {
             return cookies;
         }
         final String[] pairs = content.split(";");
-        for (String pair : pairs) {
+        // 仅当整条 Header 具备明确 Set-Cookie 特征（无值标志或 Max-Age/Expires/SameSite 属性）时，
+        // 才跳过首段之后的保留属性名，避免在常规 Cookie 头中误删名为 path/version/domain 等的合法业务 Cookie
+        final boolean looksLikeSetCookie = hasSetCookieMarkers(pairs);
+        for (int i = 0; i < pairs.length; i++) {
+            final String pair = pairs[i];
             final String[] nameValue = pair.split("=", 2);
             if (nameValue.length < 2) {
                 continue;
             }
             final String name = nameValue[0].trim();
             final String value = nameValue[1].trim();
-            // 跳过空键与 Set-Cookie 保留属性段（如用户直接把上游 Set-Cookie: JSESSIONID=xxx; Path=/; HttpOnly 写入 Cookie 头）
-            if (StringUtils.isEmpty(name) || ForestCookie.isReservedAttributeName(name)) {
+            if (StringUtils.isEmpty(name) || !ForestCookie.isValidCookieName(name)) {
+                continue;
+            }
+            if (looksLikeSetCookie && i > 0 && ForestCookie.isReservedAttributeName(name)) {
                 continue;
             }
             final ForestCookie cookie = new ForestCookie(name, value);
             cookies.addCookie(cookie);
         }
         return cookies;
+    }
+
+    private static boolean hasSetCookieMarkers(final String[] pairs) {
+        for (int i = 1; i < pairs.length; i++) {
+            final String trimmed = pairs[i].trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            final int eqIdx = trimmed.indexOf('=');
+            if (eqIdx < 0) {
+                if ("Secure".equalsIgnoreCase(trimmed)
+                        || "HttpOnly".equalsIgnoreCase(trimmed)
+                        || "HostOnly".equalsIgnoreCase(trimmed)
+                        || "Partitioned".equalsIgnoreCase(trimmed)) {
+                    return true;
+                }
+            } else {
+                final String attrName = trimmed.substring(0, eqIdx).trim();
+                if ("Max-Age".equalsIgnoreCase(attrName)
+                        || "Expires".equalsIgnoreCase(attrName)
+                        || "SameSite".equalsIgnoreCase(attrName)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

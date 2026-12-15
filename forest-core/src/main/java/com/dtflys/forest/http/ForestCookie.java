@@ -206,7 +206,7 @@ public class ForestCookie implements Cloneable, Serializable {
                 || "SameSite".equalsIgnoreCase(name);
     }
 
-    private static boolean isValidCookieName(String value) {
+    static boolean isValidCookieName(String value) {
         int len = value.length();
         for (int i = 0; i < len; i++) {
             char c = value.charAt(i);
@@ -585,6 +585,7 @@ public class ForestCookie implements Cloneable, Serializable {
         String domain = null;
         String path = null;
         long expiresAt = -1;
+        boolean hasExpires = false;
         Duration maxAge = null;
         int version = 0;
         boolean secure = false;
@@ -601,7 +602,8 @@ public class ForestCookie implements Cloneable, Serializable {
             if ("Max-Age".equalsIgnoreCase(name)) {
                 try {
                     final long maxAgeValue = parseMaxAge(value);
-                    maxAge = maxAgeValue < 0 ? null : Duration.ofSeconds(maxAgeValue);
+                    // 按 RFC 6265 §5.2.2：Max-Age <= 0 表示立即过期，设为 Duration.ZERO 而非 null（null 会被视为会话永不过期）
+                    maxAge = maxAgeValue <= 0 ? Duration.ZERO : Duration.ofSeconds(maxAgeValue);
                     persistent = true;
                 } catch (NumberFormatException ignored) {
                     // 按 RFC 6265 §5.2.2 忽略非法 Max-Age 属性，避免中断整个响应解析
@@ -610,6 +612,7 @@ public class ForestCookie implements Cloneable, Serializable {
                 final Date date = parseExpires(value);
                 if (date != null) {
                     expiresAt = date.getTime();
+                    hasExpires = true;
                     persistent = true;
                 }
             } else if ("Domain".equalsIgnoreCase(name)) {
@@ -668,11 +671,10 @@ public class ForestCookie implements Cloneable, Serializable {
 
         // 如果同时有 Max-Age 和 Expires，则 Max-Age 的优先级更高
         // 若只有 Expires，则把 Expires 转换成当前时刻距离过期时间的毫秒数，并存到 maxAge 中
-        if (maxAge == null && expiresAt != -1) {
+        if (maxAge == null && hasExpires) {
             final long maxAgeValue = expiresAt - currentTimeMillis;
-            if (maxAgeValue >= 0) {
-                maxAge = Duration.ofMillis(maxAgeValue);
-            }
+            // 按 RFC 6265 §5.2.1：已过期的 Expires 应标记立即过期（Duration.ZERO），避免退化为永不过期
+            maxAge = maxAgeValue <= 0 ? Duration.ZERO : Duration.ofMillis(maxAgeValue);
         }
 
         return new ForestCookie(
