@@ -34,6 +34,7 @@ import com.dtflys.forest.utils.ReflectUtils;
 import com.dtflys.forest.utils.StringUtils;
 import org.apache.commons.io.IOUtils;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.ParameterizedType;
@@ -397,6 +398,54 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
             return byteToString(bytes);
         } catch (Exception e) {
             throw new ForestRuntimeException(e);
+        }
+    }
+
+    /**
+     * 从输入流中有界读取最多 {@code maxBytes} 字节；若实际字节数超过上限则返回 {@code null}，
+     * 避免大体积或无限错误流耗尽内存或阻塞至读超时。
+     */
+    protected static byte[] readBytesUpTo(final InputStream in, final int maxBytes) throws IOException {
+        if (in == null || maxBytes < 0) {
+            return null;
+        }
+        final ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(Math.max(maxBytes, 0), 8192));
+        final byte[] buf = new byte[8192];
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > maxBytes) {
+                return null;
+            }
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    /**
+     * 在释放底层连接前有界缓冲响应体字节（最多 {@code maxBytes} 字节）：
+     * 若响应体未超限则缓存字节并正常关闭（连接可归还复用）；若超限则直接中止关闭并丢弃，返回 {@code false}。
+     *
+     * @param maxBytes 允许缓冲的最大字节数
+     * @return {@code true}: 已安全缓冲（或已存在缓冲）；{@code false}: 超限、无数据或读取失败并已关闭
+     */
+    public boolean bufferBytesUpTo(final int maxBytes) {
+        if (maxBytes < 0 || !isReceivedResponseData() || isClosed()) {
+            close();
+            return false;
+        }
+        if (getContentLength() > maxBytes) {
+            close();
+            return false;
+        }
+        try {
+            getByteArray();
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            close();
         }
     }
 

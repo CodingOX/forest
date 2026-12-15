@@ -229,9 +229,39 @@ public class OkHttp3ForestResponse extends ForestResponse {
     }
 
     @Override
+    public boolean bufferBytesUpTo(final int maxBytes) {
+        if (bytes != null) {
+            close();
+            return true;
+        }
+        if (body == null || closed || maxBytes < 0) {
+            close();
+            return false;
+        }
+        if (contentLength > maxBytes) {
+            close();
+            return false;
+        }
+        try (InputStream in = body.byteStream()) {
+            final byte[] buffered = readBytesUpTo(in, maxBytes);
+            if (buffered == null) {
+                close();
+                return false;
+            }
+            this.bytes = buffered;
+            this.bytesRead = true;
+            close();
+            return true;
+        } catch (Throwable ignored) {
+            close();
+            return false;
+        }
+    }
+
+    @Override
     public byte[] getByteArray() throws Exception {
         if (bytes == null) {
-            if (body == null) {
+            if (body == null || closed) {
                 return null;
             } else {
                 try {

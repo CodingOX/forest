@@ -54,6 +54,8 @@ public class HttpclientForestResponse extends ForestResponse {
             this.statusCode = statusLine.getStatusCode();
             this.reasonPhrase = statusLine.getReasonPhrase();
             if (entity != null) {
+                // 初始化响应内容长度（chunked 时为 -1），供流式/SSE 场景直接判断长度上限
+                this.contentLength = entity.getContentLength();
                 final Header type = entity.getContentType();
                 if (type != null) {
                     this.contentType = new ContentType(type.getValue(), StandardCharsets.UTF_8);
@@ -209,6 +211,41 @@ public class HttpclientForestResponse extends ForestResponse {
             openedStream = entity.getContent();
         }
         return openedStream;
+    }
+
+    @Override
+    public boolean bufferBytesUpTo(final int maxBytes) {
+        if (bytes != null) {
+            close();
+            return true;
+        }
+        if (entity == null || closed || maxBytes < 0) {
+            close();
+            return false;
+        }
+        final long declaredLength = entity.getContentLength();
+        if (declaredLength > maxBytes) {
+            // 超限错误体跳过 EntityUtils.consume 排空，直接关闭 CloseableHttpResponse 中止流并释放连接池名额
+            entity = null;
+            close();
+            return false;
+        }
+        try (InputStream in = entity.getContent()) {
+            final byte[] buffered = readBytesUpTo(in, maxBytes);
+            if (buffered == null) {
+                entity = null;
+                close();
+                return false;
+            }
+            this.bytes = buffered;
+            this.bytesRead = true;
+            close();
+            return true;
+        } catch (Throwable ignored) {
+            entity = null;
+            close();
+            return false;
+        }
     }
 
     @Override

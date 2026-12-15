@@ -6,6 +6,7 @@ import com.dtflys.forest.annotation.SSEEventMessage;
 import com.dtflys.forest.annotation.SSEIdMessage;
 import com.dtflys.forest.annotation.SSEMessage;
 import com.dtflys.forest.annotation.SSERetryMessage;
+import com.dtflys.forest.callback.SuccessWhen;
 import com.dtflys.forest.exceptions.ForestNetworkException;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.interceptor.Interceptor;
@@ -1055,42 +1056,34 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
 
     /**
      * SSE 错误响应未注册 onError 时允许安全预读缓存的最大字节数（1 MiB），
-     * 既保证抛出的 ForestNetworkException.getResponse().readAsString() 可读，又避免超大响应体占满内存
+     * 既保证抛出的 ForestNetworkException.getResponse().readAsString() 可读，又避免超大/无限流错误体占满内存
      */
-    private static final long MAX_ERROR_BODY_BUFFER_BYTES = 1024 * 1024L;
+    private static final int MAX_ERROR_BODY_BUFFER_BYTES = 1024 * 1024;
 
     /**
-     * 在释放 SSE 错误响应底层连接前缓冲常规大小的错误体字节，确保归还连接池的同时保留异常响应可读性
+     * SSE 默认成功判定（仅在未配置请求级与全局 successWhen 时生效）：
+     * 仅接受 2xx，或处于自动重定向模式下且含有效 Location 头的 3xx（排除 304）以让 ResponseHandler 正常跟随跳转而不误触发重试；
+     * 最终 304 / 关闭自动重定向后的 302 / 无 Location 的 3xx 在生命周期内即按失败处理，避免先 onSuccess 再 onError。
+     */
+    private static final SuccessWhen DEFAULT_SSE_SUCCESS_WHEN = (req, res) -> res.noException() && (
+            res.status_2xx()
+            || (req.isAutoRedirection()
+                && res.isRedirection()
+                && !res.statusIs(304)
+                && StringUtils.isNotBlank(res.getRedirectionLocation()))
+    );
+
+    /**
+     * 在释放 SSE 错误响应底层连接前有界缓冲常规大小的错误体字节，确保归还连接池的同时保留异常响应可读性
      */
     private void bufferErrorBodySafely(final ForestResponse<?> response) {
         try {
-            if (response.isReceivedResponseData()
-                    && !response.isClosed()
-                    && response.getContentLength() <= MAX_ERROR_BODY_BUFFER_BYTES) {
-                response.getByteArray();
-            }
+            response.bufferBytesUpTo(MAX_ERROR_BODY_BUFFER_BYTES);
         } catch (Throwable ignored) {
             // 忽略错误体预读异常，由 finally 兜底释放连接
         } finally {
             response.close();
         }
-    }
-
-    /**
-     * 判断最终返回至 SSE 监听入口的响应是否属于非预期非 2xx（如 304 或关闭自动重定向后的 302）。
-     * 该检查放在重定向执行完毕之后，避免干扰正常 3xx 跳转与重试链路，并保留请求级/全局自定义 successWhen 的判定权。
-     */
-    private boolean isUnexpectedFinalNon2xx(final ForestResponse<InputStream> response) {
-        if (response.status_2xx()) {
-            return false;
-        }
-        if (request.getSuccessWhen() != null) {
-            return false;
-        }
-        if (request.getConfiguration() != null && request.getConfiguration().getSuccessWhen() != null) {
-            return false;
-        }
-        return true;
     }
 
     /**
@@ -1104,6 +1097,11 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
     public <R extends ForestSSE> R listen(SSELinesMode mode, Consumer<Object> consumer) {
         final boolean isAsync = this.request.isAsync();
         state = SSEState.REQUESTING;
+        // 前置注入默认 SSE 成功判定，使生命周期回调（onSuccess/onError/拦截器）与监听入口保持单一真源
+        if (this.request.getSuccessWhen() == null
+                && (this.request.getConfiguration() == null || this.request.getConfiguration().getSuccessWhen() == null)) {
+            this.request.successWhen(DEFAULT_SSE_SUCCESS_WHEN);
+        }
         ForestResponse<InputStream> response;
         if (messageFactory == null) {
             messageFactory = new SSEDefaultMessageFactory();
@@ -1129,7 +1127,7 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
                 response.close();
                 return (R) this;
             }
-            // 未注册 onError 时先缓冲常规错误体再关闭底层连接，避免流占用连接池同时保持异常响应可读
+            // 未注册 onError 时先有界缓冲常规错误体再关闭底层连接，避免流占用连接池同时保持异常响应可读
             bufferErrorBodySafely(response);
             final Throwable th = response.getException();
             if (th != null) {
@@ -1137,28 +1135,10 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
                         ? (ForestRuntimeException) th
                         : new ForestRuntimeException(th);
             }
-            // HTTP 非 2xx（如 401/429/500）且未注册 onError 时，显式抛出 ForestNetworkException 避免静默吞错
+            // HTTP 非 2xx（如 401/429/500、最终 304 或未跟随 302）且未注册 onError 时，显式抛出 ForestNetworkException 避免静默吞错
             final ForestNetworkException networkException =
                     new ForestNetworkException("", response.getStatusCode(), response);
             response.setException(networkException);
-            throw networkException;
-        }
-        if (isUnexpectedFinalNon2xx(response)) {
-            state = SSEState.CLOSED;
-            final ForestNetworkException networkException =
-                    new ForestNetworkException("", response.getStatusCode(), response);
-            response.setException(networkException);
-            try {
-                if (request.getOnError() != null) {
-                    request.getInterceptorChain().onError(networkException, request, response);
-                    request.getOnError().onError(networkException, request, response);
-                    return (R) this;
-                }
-                bufferErrorBodySafely(response);
-                request.getInterceptorChain().onError(networkException, request, response);
-            } finally {
-                response.close();
-            }
             throw networkException;
         }
         state = SSEState.LISTENING;

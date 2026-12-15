@@ -1,5 +1,9 @@
 package com.dtflys.forest.test.http.sse;
 
+import com.dtflys.forest.backend.HttpBackend;
+import com.dtflys.forest.backend.httpclient.HttpclientBackend;
+import com.dtflys.forest.backend.okhttp3.OkHttp3Backend;
+import com.dtflys.forest.backend.okhttp3.conn.OkHttp3ConnectionManager;
 import com.dtflys.forest.callback.SuccessWhen;
 import com.dtflys.forest.config.ForestConfiguration;
 import com.dtflys.forest.exceptions.ForestNetworkException;
@@ -10,6 +14,7 @@ import com.dtflys.forest.http.ForestSSE;
 import com.dtflys.forest.interceptor.Interceptor;
 import com.dtflys.forest.sse.SSELinesMode;
 import com.dtflys.forest.test.ForestClientTest;
+import okhttp3.ConnectionPool;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import org.junit.BeforeClass;
@@ -254,15 +259,24 @@ public class TestSSEProtocolEdgeCases extends ForestClientTest {
         }
     }
 
-    @Test
-    public void testErrorResponsesReleaseSingleConnectionPool() {
-        // 限制为单连接池，验证双后端在 SSE 非 2xx 错误分支（无论回调是否读取错误体、或未注册回调抛错）均及时归还连接
+    private ForestConfiguration createIsolatedSingleConnectionConfig(int timeoutMs) {
         ForestConfiguration singleConnConf = ForestConfiguration.createConfiguration();
-        singleConnConf.setBackend(this.backend);
         singleConnConf.setMaxConnections(1);
         singleConnConf.setMaxRouteConnections(1);
-        singleConnConf.setTimeout(3000);
+        singleConnConf.setTimeout(timeoutMs);
         singleConnConf.setMaxRetryCount(0);
+        // 显式创建独立后端实例，避开 HttpBackendSelector 全局单例，使双后端各自拥有全新的独立单连接池
+        HttpBackend isolatedBackend = this.backend instanceof OkHttp3Backend
+                ? new OkHttp3Backend()
+                : new HttpclientBackend();
+        singleConnConf.setBackend(isolatedBackend);
+        return singleConnConf;
+    }
+
+    @Test
+    public void testErrorResponsesReleaseSingleConnectionPool() {
+        // 限制为独立单连接池，验证双后端在 SSE 非 2xx 错误分支（无论回调是否读取错误体、或未注册回调抛错）均及时归还连接
+        ForestConfiguration singleConnConf = createIsolatedSingleConnectionConfig(3000);
 
         String errBody = "{\"error\":\"rate_limit_exceeded\"}";
 
@@ -338,15 +352,103 @@ public class TestSSEProtocolEdgeCases extends ForestClientTest {
         String followUp = singleConnConf.get("http://localhost:{}/after-sse-errors", server.getPort())
                 .executeAsString();
         assertThat(followUp).isEqualTo("pool-still-healthy");
+
+        // 5) 对 OkHttp3 后端额外断言连接池零活跃泄漏（connectionCount == idleConnectionCount 且总数 <= 1）
+        if (singleConnConf.getBackend() instanceof OkHttp3Backend) {
+            ConnectionPool okPool = ((OkHttp3ConnectionManager) singleConnConf.getBackend().getConnectionManager()).getOkHttpPool();
+            assertThat(okPool).isNotNull();
+            assertThat(okPool.connectionCount()).isEqualTo(okPool.idleConnectionCount());
+            assertThat(okPool.connectionCount()).isLessThanOrEqualTo(1);
+        }
+    }
+
+    @Test
+    public void testOversizedAndChunkedErrorBodyBufferingBounds() {
+        ForestConfiguration singleConnConf = createIsolatedSingleConnectionConfig(5000);
+
+        // 1) 小体积 chunked 错误体（contentLength == -1）仍应在关闭前安全缓冲并可读
+        String smallChunkedErr = "{\"error\":\"chunked-rate-limit\"}";
+        server.enqueue(new MockResponse()
+                .setResponseCode(429)
+                .setHeader("Content-Type", "application/json; charset=UTF-8")
+                .setChunkedBody(smallChunkedErr, 8));
+        assertThatThrownBy(() -> singleConnConf.get("http://localhost:{}/sse/err-chunked-small", server.getPort())
+                .sse()
+                .listen(SSELinesMode.SINGLE_LINE))
+                .isInstanceOf(ForestNetworkException.class)
+                .satisfies(ex -> {
+                    ForestNetworkException netEx = (ForestNetworkException) ex;
+                    assertThat(netEx.getStatusCode()).isEqualTo(429);
+                    assertThat(netEx.getResponse().isClosed()).isTrue();
+                    assertThat(netEx.getResponse().readAsString()).isEqualTo(smallChunkedErr);
+                });
+
+        // 2) 超出 1 MiB 上限的带 Content-Length 错误体不得全量缓存在内存中，且必须立即关闭释放连接
+        StringBuilder oversizedBuilder = new StringBuilder(1024 * 1024 + 4096);
+        for (int i = 0; i < (1024 * 1024 + 4096) / 16; i++) {
+            oversizedBuilder.append("0123456789abcdef");
+        }
+        String oversizedBody = oversizedBuilder.toString();
+
+        server.enqueue(new MockResponse()
+                .setResponseCode(500)
+                .setHeader("Content-Type", "text/plain; charset=UTF-8")
+                .setBody(oversizedBody));
+        assertThatThrownBy(() -> singleConnConf.get("http://localhost:{}/sse/err-oversized-fixed", server.getPort())
+                .sse()
+                .listen(SSELinesMode.SINGLE_LINE))
+                .isInstanceOf(ForestNetworkException.class)
+                .satisfies(ex -> {
+                    ForestNetworkException netEx = (ForestNetworkException) ex;
+                    assertThat(netEx.getStatusCode()).isEqualTo(500);
+                    assertThat(netEx.getResponse().isClosed()).isTrue();
+                    assertThat(netEx.getResponse().readAsString()).isEmpty();
+                });
+
+        // 3) 超出 1 MiB 上限的 chunked 错误体同样受有界读取约束，不得全量缓冲且释放连接
+        server.enqueue(new MockResponse()
+                .setResponseCode(500)
+                .setHeader("Content-Type", "text/plain; charset=UTF-8")
+                .setChunkedBody(oversizedBody, 16384));
+        assertThatThrownBy(() -> singleConnConf.get("http://localhost:{}/sse/err-oversized-chunked", server.getPort())
+                .sse()
+                .listen(SSELinesMode.SINGLE_LINE))
+                .isInstanceOf(ForestNetworkException.class)
+                .satisfies(ex -> {
+                    ForestNetworkException netEx = (ForestNetworkException) ex;
+                    assertThat(netEx.getStatusCode()).isEqualTo(500);
+                    assertThat(netEx.getResponse().isClosed()).isTrue();
+                    assertThat(netEx.getResponse().readAsString()).isEmpty();
+                });
+
+        // 4) 经历超限错误流截断关闭后，单连接池仍健康可用
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("after-oversized-ok"));
+        String ok = singleConnConf.get("http://localhost:{}/after-oversized", server.getPort()).executeAsString();
+        assertThat(ok).isEqualTo("after-oversized-ok");
     }
 
     @Test
     public void testFinalNon2xxAndRedirectAndCustomSuccessWhen() {
-        // 1) 最终 304 且未注册 onError / successWhen：抛 ForestNetworkException(304)，不进入 onOpen/onClose
+        // 1) 最终 304 且未注册 onError / successWhen：抛 ForestNetworkException(304)，不触发 onSuccess，不进入 onOpen/onClose
         server.enqueue(new MockResponse().setResponseCode(304));
         AtomicBoolean opened304 = new AtomicBoolean(false);
         AtomicBoolean closed304 = new AtomicBoolean(false);
+        AtomicInteger onSuccess304Calls = new AtomicInteger(0);
+        AtomicInteger interceptorSuccess304Calls = new AtomicInteger(0);
+        AtomicInteger interceptorError304Calls = new AtomicInteger(0);
         assertThatThrownBy(() -> configuration.get("http://localhost:{}/sse/not-modified", server.getPort())
+                .addInterceptor(new Interceptor<Object>() {
+                    @Override
+                    public void onSuccess(Object data, ForestRequest req, ForestResponse res) {
+                        interceptorSuccess304Calls.incrementAndGet();
+                    }
+
+                    @Override
+                    public void onError(ForestRuntimeException ex, ForestRequest req, ForestResponse res) {
+                        interceptorError304Calls.incrementAndGet();
+                    }
+                })
+                .onSuccess((data, req, res) -> onSuccess304Calls.incrementAndGet())
                 .sse()
                 .setOnOpen(event -> opened304.set(true))
                 .setOnClose(event -> closed304.set(true))
@@ -357,15 +459,20 @@ public class TestSSEProtocolEdgeCases extends ForestClientTest {
                     assertThat(netEx.getStatusCode()).isEqualTo(304);
                     assertThat(netEx.getResponse().isClosed()).isTrue();
                 });
+        assertThat(onSuccess304Calls.get()).isEqualTo(0);
+        assertThat(interceptorSuccess304Calls.get()).isEqualTo(0);
+        assertThat(interceptorError304Calls.get()).isEqualTo(1);
         assertThat(opened304.get()).isFalse();
         assertThat(closed304.get()).isFalse();
 
-        // 2) 关闭自动重定向后收到 302 且注册 onError 与拦截器：各自精确回调 1 次，释放连接且不进入 onOpen
+        // 2) 关闭自动重定向后收到 302 且注册 onError 与拦截器：不触发 onSuccess，onError 各自精确回调 1 次，释放连接且不进入 onOpen
         server.enqueue(new MockResponse()
                 .setResponseCode(302)
                 .setHeader("Location", "http://localhost:" + server.getPort() + "/sse/elsewhere")
                 .setBody("redirect-body"));
         AtomicInteger onErrorCalls = new AtomicInteger(0);
+        AtomicInteger onSuccess302Calls = new AtomicInteger(0);
+        AtomicInteger interceptorSuccessCalls = new AtomicInteger(0);
         AtomicInteger interceptorErrorCalls = new AtomicInteger(0);
         AtomicBoolean opened302 = new AtomicBoolean(false);
         AtomicBoolean closed302 = new AtomicBoolean(false);
@@ -374,10 +481,16 @@ public class TestSSEProtocolEdgeCases extends ForestClientTest {
                 .setAutoRedirection(false)
                 .addInterceptor(new Interceptor<Object>() {
                     @Override
+                    public void onSuccess(Object data, ForestRequest req, ForestResponse res) {
+                        interceptorSuccessCalls.incrementAndGet();
+                    }
+
+                    @Override
                     public void onError(ForestRuntimeException ex, ForestRequest req, ForestResponse res) {
                         interceptorErrorCalls.incrementAndGet();
                     }
                 })
+                .onSuccess((data, req, res) -> onSuccess302Calls.incrementAndGet())
                 .onError((ex, req, res) -> {
                     onErrorCalls.incrementAndGet();
                     assertThat(res.getStatusCode()).isEqualTo(302);
@@ -387,6 +500,8 @@ public class TestSSEProtocolEdgeCases extends ForestClientTest {
                 .setOnOpen(event -> opened302.set(true))
                 .setOnClose(event -> closed302.set(true))
                 .listen(SSELinesMode.SINGLE_LINE);
+        assertThat(onSuccess302Calls.get()).isEqualTo(0);
+        assertThat(interceptorSuccessCalls.get()).isEqualTo(0);
         assertThat(onErrorCalls.get()).isEqualTo(1);
         assertThat(interceptorErrorCalls.get()).isEqualTo(1);
         assertThat(opened302.get()).isFalse();
