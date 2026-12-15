@@ -26,6 +26,7 @@ import com.dtflys.forest.logging.ResponseLogMessage;
 import com.dtflys.forest.pool.FixedRequestPool;
 import com.dtflys.forest.reflection.MethodLifeCycleHandler;
 import com.dtflys.forest.utils.ForestCache;
+import com.dtflys.forest.utils.GzipUtils;
 import com.dtflys.forest.utils.ReflectUtils;
 import com.dtflys.forest.utils.RequestNameValue;
 import com.dtflys.forest.utils.StringUtils;
@@ -209,6 +210,26 @@ public class OkHttp3Executor implements HttpExecutor {
         }
     }
 
+    /**
+     * 显式接管 OkHttp 4 {@code BridgeInterceptor} 的默认透明 GZIP 逻辑：
+     * 当用户未手写 {@code Accept-Encoding} 时，关闭解压或配置非 gzip 编码注入 {@code identity}，
+     * 开启 gzip 解压且无 {@code Range} 头时显式注入 {@code gzip}（令 OkHttp 关闭 {@code transparentGzip}，
+     * 统一交由 Forest 响应层执行 2 字节魔数分流与长度管理）。
+     */
+    private Request applyDecompressAcceptEncoding(final Request okRequest) {
+        if (okRequest.header("Accept-Encoding") != null) {
+            return okRequest;
+        }
+        if (!request.isDecompressResponseGzipEnabled()
+                || !GzipUtils.isGzip(request.getDecompressResponseGzipEncoding())) {
+            return okRequest.newBuilder().header("Accept-Encoding", "identity").build();
+        }
+        if (okRequest.header("Range") == null) {
+            return okRequest.newBuilder().header("Accept-Encoding", "gzip").build();
+        }
+        return okRequest;
+    }
+
     private static boolean isPoolAdmissionFailure(final Throwable th) {
         return th instanceof ForestAbortException
                 || (th instanceof ForestRuntimeException && th.getCause() instanceof InterruptedException);
@@ -228,8 +249,10 @@ public class OkHttp3Executor implements HttpExecutor {
             prepareMethodAndBody(builder, lifeCycleHandler);
             prepareHeaders(builder);
             final Request okRequest = builder.build();
-            call = okHttpClient.newCall(okRequest);
+            // 先基于用户原始请求头输出日志（保持与既有日志快照及 HttpClient 后端对称），再按开关收口 OkHttp 透明 GZIP 行为
             logRequest(currentRetryCount, okRequest, okHttpClient);
+            final Request execRequest = applyDecompressAcceptEncoding(okRequest);
+            call = okHttpClient.newCall(execRequest);
             final Date startDate = new Date();
 
             final FixedRequestPool.PoolSlot slot;

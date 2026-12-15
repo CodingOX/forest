@@ -39,7 +39,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.net.MalformedURLException;
 import java.net.SocketTimeoutException;
+import java.net.URL;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
@@ -90,6 +92,11 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
      * 是否为Gzip压缩
      */
     protected boolean isGzip = false;
+
+    /**
+     * 响应字节缓存是否已由后端完成 GZIP 解压，避免 {@link #byteToString(byte[])} 重复解压
+     */
+    protected volatile boolean bytesDecompressed = false;
 
     /**
      * 是否已经打印过响应日志
@@ -294,9 +301,13 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
                 return null;
             }
             try {
+                final ForestURL originUrl = request.url();
+                final String resolvedLocation = resolveRedirectionLocation(originUrl, location);
                 final ForestRequest<T> redirectRequest = request.clone();
                 redirectRequest.clearQueries();
-                redirectRequest.setUrl(location);
+                redirectRequest.setUrl(resolvedLocation);
+                // 目标 URL 确定后再执行 Cookie 跨源/协议降级/过期安全过滤，避免跨站 Cookie 泄漏
+                filterCookiesForRedirection(originUrl, redirectRequest);
                 redirectRequest.prevRequest = request;
                 redirectRequest.prevResponse = this;
                 return redirectRequest;
@@ -305,6 +316,53 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
             }
         }
         return null;
+    }
+
+    /**
+     * 按 RFC 3986 基于当前跳完整 URL 解析相对/协议相对/仅查询参数 {@code Location}，
+     * 规避多跳相对重定向丢端口、协议降级及 JDK 8 {@code new URL(origin, "?k=v")} 丢失末段路径问题
+     */
+    private static String resolveRedirectionLocation(final ForestURL originUrl, final String rawLocation) {
+        final String location = rawLocation.trim();
+        if (originUrl == null) {
+            return location;
+        }
+        final String lower = location.toLowerCase();
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            return location;
+        }
+        try {
+            final URL base = originUrl.toJavaURL();
+            if (location.startsWith("?")) {
+                final String baseStr = base.toExternalForm();
+                final int hashIdx = baseStr.indexOf('#');
+                final String withoutFrag = hashIdx >= 0 ? baseStr.substring(0, hashIdx) : baseStr;
+                final int queryIdx = withoutFrag.indexOf('?');
+                final String basePathPart = queryIdx >= 0 ? withoutFrag.substring(0, queryIdx) : withoutFrag;
+                return basePathPart + location;
+            }
+            if (location.startsWith("#")) {
+                final String baseStr = base.toExternalForm();
+                final int hashIdx = baseStr.indexOf('#');
+                final String withoutFrag = hashIdx >= 0 ? baseStr.substring(0, hashIdx) : baseStr;
+                return withoutFrag + location;
+            }
+            return new URL(base, location).toExternalForm();
+        } catch (MalformedURLException ignored) {
+            return location;
+        }
+    }
+
+    private static void filterCookiesForRedirection(final ForestURL originUrl, final ForestRequest<?> redirectRequest) {
+        if (redirectRequest == null) {
+            return;
+        }
+        final ForestHeaderMap targetHeaders = redirectRequest.getHeaders();
+        if (targetHeaders == null || targetHeaders.isEmpty()) {
+            return;
+        }
+        final ForestURL targetUrl = redirectRequest.url();
+        targetHeaders.filterCookiesForRedirect(originUrl, targetUrl);
     }
 
     /**
@@ -632,7 +690,29 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
         if (noException()) {
             return false;
         }
-        return exception instanceof SocketTimeoutException;
+        return hasCauseOfType(exception, SocketTimeoutException.class);
+    }
+
+    /**
+     * 有界遍历异常 cause 链（最多 8 层并防自环），识别被 {@link ForestRuntimeException} 或 JSSE 包装的超时异常
+     */
+    protected static boolean hasCauseOfType(final Throwable root, final Class<?>... types) {
+        Throwable cur = root;
+        int depth = 0;
+        while (cur != null && depth < 8) {
+            for (Class<?> type : types) {
+                if (type.isInstance(cur)) {
+                    return true;
+                }
+            }
+            final Throwable next = cur.getCause();
+            if (next == cur) {
+                break;
+            }
+            cur = next;
+            depth++;
+        }
+        return false;
     }
 
     /**
@@ -972,12 +1052,11 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
             // Content-Encoding为空的情况下，自动判断字符编码
             charset = ByteEncodeUtils.getCharsetName(bytes);
         }
-        if (isGzip) {
-            try {
+        if (isGzip && !bytesDecompressed) {
+            if (GzipUtils.isGzipMagic(bytes)) {
                 return GzipUtils.decompressGzipToString(bytes, charset);
-            } catch (Throwable th) {
-                isGzip = false;
             }
+            isGzip = false;
         }
         final char[] chs = charset.toCharArray();
         if (chs.length > 2 &&

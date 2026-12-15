@@ -269,9 +269,19 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
     private ForestVariable readTimeout;
 
     /**
-     * 是否开启解压GZIP响应内容
+     * 未设置任何有效超时且全局配置亦为无效值时的最终安全兜底毫秒数（绝不兜底为 0 防止静默无限挂起）
      */
-    private boolean decompressResponseGzipEnabled = false;
+    private static final int DEFAULT_FALLBACK_TIMEOUT_MS = 3000;
+
+    /**
+     * 是否开启解压GZIP响应内容（默认开启，当响应带 gzip/x-gzip Content-Encoding 时自动解压，可通过 @DecompressGzip(false) 显式禁用）
+     */
+    private boolean decompressResponseGzipEnabled = true;
+
+    /**
+     * 允许触发 GZIP 响应解压的压缩格式声明（默认 {@code "gzip"}）
+     */
+    private String decompressResponseGzipEncoding = "gzip";
 
     /**
      * SSL协议
@@ -2769,7 +2779,11 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
     @Deprecated
     public int getTimeout() {
         final Integer timeoutInt = ForestVariable.getIntegerValue(timeout, this);
-        return timeoutInt != null ? timeoutInt : configuration.getTimeout();
+        if (timeoutInt != null) {
+            return timeoutInt;
+        }
+        final Integer configTimeout = configuration != null ? configuration.getTimeout() : null;
+        return configTimeout != null ? configTimeout : DEFAULT_FALLBACK_TIMEOUT_MS;
     }
 
     /**
@@ -2790,7 +2804,11 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
      * @return 连接超时时间
      */
     public Integer getConnectTimeout() {
-        return ForestVariable.getIntegerValue(connectTimeout, this);
+        final Integer raw = ForestVariable.getIntegerValue(connectTimeout, this);
+        if (raw != null) {
+            return raw;
+        }
+        return configuration != null ? configuration.getConnectTimeout() : null;
     }
 
     /**
@@ -2877,7 +2895,11 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
      * @since 1.5.6
      */
     public Integer getReadTimeout() {
-        return ForestVariable.getIntegerValue(readTimeout, this);
+        final Integer raw = ForestVariable.getIntegerValue(readTimeout, this);
+        if (raw != null) {
+            return raw;
+        }
+        return configuration != null ? configuration.getReadTimeout() : null;
     }
 
 
@@ -2958,6 +2980,59 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
 
 
     /**
+     * 统一解析最终生效的连接超时毫秒数（始终返回非负值：0 表示显式无限，负值与 null 统一视为未设置向下回落）
+     * <p>严格区分请求原始配置与全局回落：请求原始 connectTimeout &gt; 请求原始 timeout &gt; 全局 connectTimeout &gt; 全局 timeout &gt; 3000ms</p>
+     *
+     * @return 生效的连接超时毫秒数（>= 0）
+     */
+    public int resolveConnectTimeout() {
+        return resolveTimeoutValue(
+                ForestVariable.getIntegerValue(this.connectTimeout, this),
+                ForestVariable.getIntegerValue(this.timeout, this),
+                configuration != null ? configuration.getConnectTimeout() : null,
+                configuration != null ? configuration.getTimeout() : null);
+    }
+
+    /**
+     * 统一解析最终生效的读取超时毫秒数（取 SSE 放大前的有效值，始终返回非负值：0 表示显式无限）
+     * <p>严格区分请求原始配置与全局回落：请求原始 readTimeout &gt; 请求原始 timeout &gt; 全局 readTimeout &gt; 全局 timeout &gt; 3000ms</p>
+     *
+     * @return 生效的读取超时毫秒数（>= 0）
+     */
+    public int resolveReadTimeout() {
+        return resolveTimeoutValue(
+                ForestVariable.getIntegerValue(this.readTimeout, this),
+                ForestVariable.getIntegerValue(this.timeout, this),
+                configuration != null ? configuration.getReadTimeout() : null,
+                configuration != null ? configuration.getTimeout() : null);
+    }
+
+    /**
+     * 统一解析最终生效的写入超时毫秒数（当前与读取超时保持一致，始终返回非负值）
+     *
+     * @return 生效的写入超时毫秒数（>= 0）
+     */
+    public int resolveWriteTimeout() {
+        return resolveReadTimeout();
+    }
+
+    private static int resolveTimeoutValue(Integer reqSpecific, Integer reqTimeout, Integer globalSpecific, Integer globalTimeout) {
+        if (TimeUtils.isNotNone(reqSpecific)) {
+            return reqSpecific;
+        }
+        if (TimeUtils.isNotNone(reqTimeout)) {
+            return reqTimeout;
+        }
+        if (TimeUtils.isNotNone(globalSpecific)) {
+            return globalSpecific;
+        }
+        if (TimeUtils.isNotNone(globalTimeout)) {
+            return globalTimeout;
+        }
+        return DEFAULT_FALLBACK_TIMEOUT_MS;
+    }
+
+    /**
      * 是否开启解压GZIP响应内容
      *
      * @return {@code true}为开启，否则不开启
@@ -2974,6 +3049,26 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
      */
     public ForestRequest<T> setDecompressResponseGzipEnabled(boolean decompressResponseGzipEnabled) {
         this.decompressResponseGzipEnabled = decompressResponseGzipEnabled;
+        return this;
+    }
+
+    /**
+     * 获取允许触发响应 GZIP 解压的压缩编码声明
+     *
+     * @return 压缩编码（默认 {@code "gzip"}）
+     */
+    public String getDecompressResponseGzipEncoding() {
+        return decompressResponseGzipEncoding;
+    }
+
+    /**
+     * 设置允许触发响应 GZIP 解压的压缩编码声明
+     *
+     * @param decompressResponseGzipEncoding 压缩编码
+     * @return {@link ForestRequest}类实例
+     */
+    public ForestRequest<T> setDecompressResponseGzipEncoding(String decompressResponseGzipEncoding) {
+        this.decompressResponseGzipEncoding = decompressResponseGzipEncoding;
         return this;
     }
 
@@ -3094,15 +3189,9 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
      * @since 1.5.23
      */
     public String clientKey() {
-        int timeout = getTimeout();
-        Integer connectTimeout = connectTimeout();
-        Integer readTimeout = readTimeout();
-        if (TimeUtils.isNone(connectTimeout)) {
-            connectTimeout = timeout;
-        }
-        if (TimeUtils.isNone(readTimeout)) {
-            readTimeout = timeout;
-        }
+        final int connectTimeout = resolveConnectTimeout();
+        final int readTimeout = resolveReadTimeout();
+        final int writeTimeout = resolveWriteTimeout();
         StringBuilder builder = new StringBuilder();
         builder.append(getProtocol())
                 .append("/")
@@ -3113,7 +3202,8 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
                 .append(connectTimeout);
         
         if (isSSE()) {
-            builder.append("-sse");
+            // SSE 读超时虽放大为无限，但 OkHttp 写超时仍受 writeTimeout 约束，须纳入缓存 Key 防串用
+            builder.append("-sse-").append(writeTimeout);
         } else {
             builder.append("-").append(readTimeout);
         }
@@ -5521,17 +5611,22 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
         newRequest.query.request = newRequest;
         newRequest.headers = this.headers.clone(newRequest);
         newRequest.timeout = this.timeout;
+        newRequest.connectTimeout = this.connectTimeout;
+        newRequest.readTimeout = this.readTimeout;
         newRequest.filename = this.filename;
         newRequest.charset = this.charset;
         newRequest.decoder = this.decoder;
         newRequest.autoRedirection = this.autoRedirection;
         newRequest.authenticator = this.authenticator;
         newRequest.decompressResponseGzipEnabled = this.decompressResponseGzipEnabled;
+        newRequest.decompressResponseGzipEncoding = this.decompressResponseGzipEncoding;
+        newRequest.autoCookieSaveAndLoadEnabled = this.autoCookieSaveAndLoadEnabled;
         newRequest.responseEncode = this.responseEncode;
         newRequest.isDownloadFile = this.isDownloadFile;
         newRequest.proxy = this.proxy;
         newRequest.keyStore = this.keyStore;
         newRequest.async = this.async;
+        newRequest.asyncMode = this.asyncMode;
         newRequest.retryer = this.retryer;
         newRequest.maxRetryCount = this.maxRetryCount;
         newRequest.maxRetryInterval = this.maxRetryInterval;

@@ -16,17 +16,27 @@ public class DecompressGzipLifeCycle implements MethodAnnotationLifeCycle<Decomp
 
     private final static String PARAM_KEY_DECOMPRESS_GZIP = "__decompress_gzip";
 
+    private final static String PARAM_KEY_DECOMPRESS_GZIP_ENCODING = "__decompress_gzip_encoding";
+
     @Override
     public void onMethodInitialized(ForestMethod method, DecompressGzip annotation) {
         final boolean value = annotation.value();
+        final String encoding = annotation.encoding();
         method.setExtensionParameterValue(PARAM_KEY_DECOMPRESS_GZIP, value);
+        method.setExtensionParameterValue(PARAM_KEY_DECOMPRESS_GZIP_ENCODING, encoding);
     }
 
 
     @Override
     public void onInvokeMethod(ForestRequest request, ForestMethod method, Object[] args) {
         final Boolean value = (Boolean) method.getExtensionParameterValue(PARAM_KEY_DECOMPRESS_GZIP);
-        request.setDecompressResponseGzipEnabled(value);
+        if (value != null) {
+            request.setDecompressResponseGzipEnabled(value);
+        }
+        final String encoding = (String) method.getExtensionParameterValue(PARAM_KEY_DECOMPRESS_GZIP_ENCODING);
+        if (encoding != null) {
+            request.setDecompressResponseGzipEncoding(encoding);
+        }
     }
 
 }
