@@ -39,13 +39,23 @@ public class DefaultBinaryConverter implements ForestConverter<Object>, ForestEn
 
 
     private <T> T convertToJavaObject(final Object source, final Class<T> targetType, final Charset charset) {
+        return convertToJavaObjectByType(source, targetType, charset);
+    }
+
+    /**
+     * 按完整 Type 执行二进制转换，仅判断具体二进制/文本类时提取 rawClass，向下游 autoConverter 透传完整泛型
+     */
+    @SuppressWarnings("unchecked")
+    private <T> T convertToJavaObjectByType(final Object source, final Type targetType, final Charset charset) {
+        final Type resolvedType = ReflectUtils.toType(targetType);
+        final Class<T> rawClass = (Class<T>) ReflectUtils.toClass(resolvedType);
         final Object src = source instanceof byte[] ? new ByteArrayInputStream((byte[]) source) : source;
         if (src instanceof InputStream) {
             final InputStream in = (InputStream) src;
-            if (InputStream.class.isAssignableFrom(targetType)) {
+            if (InputStream.class.isAssignableFrom(rawClass)) {
                 return (T) src;
             }
-            if (byte[].class.isAssignableFrom(targetType)) {
+            if (byte[].class.isAssignableFrom(rawClass)) {
                 return (T) inputStreamToByteArray(in);
             }
             final byte[] tmp = inputStreamToByteArray(in);
@@ -64,32 +74,32 @@ public class DefaultBinaryConverter implements ForestConverter<Object>, ForestEn
             } catch (Throwable e) {
                 throw new ForestRuntimeException(e);
             }
-            if (String.class.isAssignableFrom(targetType)) {
+            if (String.class.isAssignableFrom(rawClass)) {
                 return (T) str;
             }
-            return autoConverter.convertToJavaObject(str, targetType);
+            return autoConverter.convertToJavaObject(str, resolvedType);
         } else if (src instanceof File) {
             final File file = (File) src;
-            if (File.class.isAssignableFrom(targetType)) {
+            if (File.class.isAssignableFrom(rawClass)) {
                 return (T) file;
             }
             try {
-                if (InputStream.class.isAssignableFrom(targetType)) {
+                if (InputStream.class.isAssignableFrom(rawClass)) {
                     return (T) FileUtils.openInputStream(file);
                 }
-                if (byte[].class.isAssignableFrom(targetType)) {
+                if (byte[].class.isAssignableFrom(rawClass)) {
                     return (T) FileUtils.readFileToByteArray(file);
                 }
                 final String str = FileUtils.readFileToString(file, charset != null ? charset : StandardCharsets.UTF_8);
-                if (String.class.isAssignableFrom(targetType)) {
+                if (String.class.isAssignableFrom(rawClass)) {
                     return (T) str;
                 }
-                return autoConverter.convertToJavaObject(str, targetType);
+                return autoConverter.convertToJavaObject(str, resolvedType);
             } catch (IOException e) {
                 throw new ForestConvertException(this, e);
             }
         }
-        return convertToJavaObjectEx(src, targetType);
+        return convertToJavaObjectEx(src, rawClass);
 
     }
 
@@ -114,8 +124,7 @@ public class DefaultBinaryConverter implements ForestConverter<Object>, ForestEn
 
     @Override
     public <T> T convertToJavaObject(final Object source, final Type targetType) {
-        final Class clazz = ReflectUtils.toClass(targetType);
-        return (T) convertToJavaObject(source, clazz);
+        return convertToJavaObjectByType(source, targetType, StandardCharsets.UTF_8);
     }
 
     @Override
@@ -125,8 +134,7 @@ public class DefaultBinaryConverter implements ForestConverter<Object>, ForestEn
 
     @Override
     public <T> T convertToJavaObject(final byte[] source, final Type targetType, final Charset charset) {
-        final Class clazz = ReflectUtils.toClass(targetType);
-        return (T) convertToJavaObject((Object) source, clazz, charset);
+        return convertToJavaObjectByType((Object) source, targetType, charset);
     }
 
     @Override

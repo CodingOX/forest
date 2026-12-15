@@ -31,6 +31,7 @@ import com.dtflys.forest.http.ForestRequestBody;
 import com.dtflys.forest.http.ForestRequestType;
 import com.dtflys.forest.http.ForestResponse;
 import com.dtflys.forest.http.ForestURL;
+import com.dtflys.forest.http.Res;
 import com.dtflys.forest.http.body.RequestBodyBuilder;
 import com.dtflys.forest.http.body.StringRequestBody;
 import com.dtflys.forest.interceptor.Interceptor;
@@ -1678,7 +1679,7 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
             return Void.class;
         }
         final Class clazz = ReflectUtils.toClass(type);
-        if (ForestResponse.class.isAssignableFrom(clazz)) {
+        if (Res.class.isAssignableFrom(clazz)) {
             if (type instanceof ParameterizedType) {
                 final Type[] types = ((ParameterizedType) type).getActualTypeArguments();
                 if (types.length > 0) {

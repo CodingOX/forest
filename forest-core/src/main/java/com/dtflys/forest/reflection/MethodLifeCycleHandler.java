@@ -3,6 +3,8 @@ package com.dtflys.forest.reflection;
 import com.dtflys.forest.callback.*;
 import com.dtflys.forest.config.ForestConfiguration;
 import com.dtflys.forest.converter.ForestEncoder;
+import com.dtflys.forest.exceptions.ForestConvertException;
+import com.dtflys.forest.exceptions.ForestHandlerException;
 import com.dtflys.forest.exceptions.ForestNetworkException;
 import com.dtflys.forest.exceptions.ForestRetryException;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
@@ -13,10 +15,12 @@ import com.dtflys.forest.http.ForestCookies;
 import com.dtflys.forest.http.ForestFuture;
 import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.ForestResponse;
+import com.dtflys.forest.http.Res;
 import com.dtflys.forest.http.UnclosedResponse;
 import com.dtflys.forest.interceptor.ResponseResult;
 import com.dtflys.forest.interceptor.ResponseResultStatus;
 import com.dtflys.forest.interceptor.ResponseSuccess;
+import com.dtflys.forest.logging.ForestLogger;
 import com.dtflys.forest.logging.MdcContextUtils;
 import com.dtflys.forest.retryer.ForestRetryer;
 import com.dtflys.forest.utils.ForestProgress;
@@ -44,11 +48,18 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
 
     private Type onSuccessClassGenericType;
 
+    private static final ForestLogger log = ForestLogger.getLogger(MethodLifeCycleHandler.class);
+
     private static final ResultHandler RESULT_HANDLER = new ResultHandler();
 
     private volatile ForestResponse<T> response;
 
     private volatile T resultData;
+
+    /**
+     * 异步调用返回给提交线程的 Future 独立槽位，避免与工作线程写入业务 resultData 产生竞态覆盖
+     */
+    private volatile Object futureResult;
 
 
     public MethodLifeCycleHandler(final Type resultType, final Type onSuccessClassGenericType) {
@@ -63,9 +74,23 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
         return handleSyncWithException(request, response, null);
     }
 
+    /**
+     * 安全附加次生异常，防止自抑制抛出 IllegalArgumentException
+     */
+    public static void addSuppressedSafe(final Throwable primary, final Throwable secondary) {
+        if (primary != null && secondary != null && secondary != primary) {
+            primary.addSuppressed(secondary);
+        }
+    }
+
+    private boolean isResponseReturnType() {
+        return resultRawClass != null && Res.class.isAssignableFrom(resultRawClass);
+    }
+
     @Override
     public Object handleSyncWithException(final ForestRequest request, final ForestResponse response, final Throwable ex) {
         this.response = response;
+        Throwable primaryException = null;
         try {
             Object resultData = null;
             final ResponseResult responseResult = handleResponse(request, response);
@@ -80,8 +105,10 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
                 handleSuccess(resultData, resultOpt, request, response);
                 if (UnclosedResponse.class.isAssignableFrom(resultRawClass)) {
                     resultData = response;
-                } else if ((!ForestResponse.class.isAssignableFrom(resultRawClass)
-                        && !Future.class.isAssignableFrom(resultRawClass))
+                } else if (isResponseReturnType()) {
+                    // Res / ForestResponse 包装返回类型直接返回响应包装，不误解包为内部 DTO
+                    resultData = response;
+                } else if (!Future.class.isAssignableFrom(resultRawClass)
                         || request.isDownloadFile()) {
                     resultData = response.getResult();
                 }
@@ -93,8 +120,8 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
                 }
             }
             handleResult(resultData);
-            if (ForestResponse.class.isAssignableFrom(resultRawClass)) {
-                if (!(resultData instanceof ForestResponse)) {
+            if (isResponseReturnType()) {
+                if (!(resultData instanceof Res)) {
                     response.setResult(resultData);
                     resultData = response;
                 }
@@ -103,22 +130,36 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
             }
             return resultData;
         } catch (Throwable th) {
-            // 流式/SSE 请求返回 ForestResponse 时，错误路径不得调用 response.getResult() 抢先全量消费未知大小的错误流
-            Object resultData = (request.isReceiveStream() && ForestResponse.class.isAssignableFrom(resultRawClass))
-                    ? null : response.getResult();
-            handleResult(resultData);
-            if (ForestResponse.class.isAssignableFrom(resultRawClass)) {
-                if (!(resultData instanceof ForestResponse)) {
-                    response.setResult(resultData);
-                    resultData = response;
+            if (response != null && response.getException() == null) {
+                response.setException(th);
+            }
+            if (isResponseReturnType()) {
+                // 响应包装返回类型：严禁调用 response.getResult() 或覆写 result（避免流被提前消费或错误回退 String 导致 ClassCastException）
+                if (response != null && response.hasResultConversionException() && request.isLogEnabled()) {
+                    log.error("[Forest] Failed to convert response to target type '{}': {}", resultType, th.getMessage(), th);
                 }
-                handleResult(resultData);
-                return resultData;
+                handleResult(response);
+                return response;
             } else {
+                // 普通返回类型：直接透传原始业务/网络异常，不再调用 response.getResult() 防止被二次转换异常覆盖
+                primaryException = th;
                 throw th;
             }
         } finally {
-            request.getInterceptorChain().afterExecute(request, response);
+            try {
+                request.getInterceptorChain().afterExecute(request, response);
+            } catch (Throwable afterEx) {
+                if (primaryException != null) {
+                    addSuppressedSafe(primaryException, afterEx);
+                } else if (isResponseReturnType() && response != null && response.getException() != null) {
+                    addSuppressedSafe(response.getException(), afterEx);
+                    if (request.isLogEnabled()) {
+                        log.error("[Forest] Exception in afterExecute: {}", afterEx.getMessage(), afterEx);
+                    }
+                } else {
+                    throw afterEx;
+                }
+            }
         }
     }
 
@@ -131,7 +172,8 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
     public Object handleResultType(Optional<?> resultOpt, ForestRequest request, ForestResponse response, Type resultType, Class resultClass) {
         this.response = response;
         final Object resultData = RESULT_HANDLER.getResult(resultOpt, request, response, resultType, resultClass);
-        if (!(resultData instanceof ForestResponse)) {
+        // 下载场景在 handleSuccess 中才执行真实文件落盘与转换，此处不写入占位 null 避免遮蔽后续转换失败标记
+        if (!request.isDownloadFile() && !(resultData instanceof Res)) {
             response.setResult(resultData);
         }
         this.resultData = (T) resultData;
@@ -143,7 +185,7 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
     public synchronized Object handleResultType(final ForestRequest request, final ForestResponse response, final Type resultType, final Class resultClass) {
         this.response = response;
         final Object resultData = RESULT_HANDLER.getResult(null, request, response, resultType, resultClass);
-        if (!(resultData instanceof ForestResponse)) {
+        if (!request.isDownloadFile() && !(resultData instanceof Res)) {
             response.setResult(resultData);
         }
         this.resultData = (T) resultData;
@@ -223,11 +265,39 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
         final OnError onError = request.getOnError();
         if (onError != null) {
             onError.onError(e, request, response);
-            // 流式/SSE 请求且返回 ForestResponse 时，避免 onError 未消费响应体却被 getResult() 隐式全量读入内存
-            if (request.isReceiveStream() && ForestResponse.class.isAssignableFrom(resultRawClass)) {
+            // 响应包装类型直接返回 response，不提前消费流或强行反序列化错误体
+            if (isResponseReturnType()) {
                 return response;
             }
-            resultData = response.getResult();
+            // 流式请求不得在 onError 后隐式消费底层流
+            if (request.isReceiveStream()) {
+                return response.hasResult() ? response.getResult() : null;
+            }
+            if (resultRawClass != null && (void.class.equals(resultRawClass) || Void.class.equals(resultRawClass))) {
+                return null;
+            }
+            Throwable convertEx = null;
+            if (response.hasResult()) {
+                resultData = response.getResult();
+            } else {
+                try {
+                    resultData = response.getResult();
+                } catch (ForestHandlerException | ForestConvertException exConvert) {
+                    convertEx = exConvert;
+                    if (request.isLogEnabled()) {
+                        log.error("[Forest] Failed to convert error response body to '{}': {}", resultType, exConvert.getMessage(), exConvert);
+                    }
+                    resultData = null;
+                }
+            }
+            if (resultRawClass != null && Optional.class.isAssignableFrom(resultRawClass) && resultData == null) {
+                return Optional.empty();
+            }
+            // 非 void 基本类型不可返回 null（否则动态代理拆箱触发 NPE），统一透传原始错误
+            if (resultRawClass != null && resultRawClass.isPrimitive() && !void.class.equals(resultRawClass) && resultData == null) {
+                addSuppressedSafe(e, convertEx);
+                throw e;
+            }
             return resultData;
         }
         else {
@@ -298,27 +368,31 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
         }
         if  (CompletableFuture.class.isAssignableFrom(resultRawClass)) {
             if (resultData instanceof CompletableFuture) {
+                this.futureResult = resultData;
                 this.resultData = (T) resultData;
             } else if (resultData instanceof ForestFuture) {
                 Type[] argTypes = ReflectUtils.toParameterizedType(resultType).getActualTypeArguments();
                 if (argTypes.length == 0) {
-                    this.resultData = (T) ((ForestFuture<?>) resultData).toCompletableFuture();
+                    this.futureResult = ((ForestFuture<?>) resultData).toCompletableFuture();
                 } else {
-                    this.resultData = (T) ((ForestFuture<?>) resultData).toCompletableFuture(argTypes[0]);
+                    this.futureResult = ((ForestFuture<?>) resultData).toCompletableFuture(argTypes[0]);
                 }
+                this.resultData = (T) this.futureResult;
             } else if (resultData instanceof Future) {
-                this.resultData = (T) CompletableFuture.supplyAsync(MdcContextUtils.wrapSupplier(() -> {
+                this.futureResult = CompletableFuture.supplyAsync(MdcContextUtils.wrapSupplier(() -> {
                     try {
                         return resultData.get();
                     } catch (InterruptedException | ExecutionException e) {
                         throw new ForestRuntimeException(e);
                     }
                 }));
+                this.resultData = (T) this.futureResult;
             }
 
-            return this.resultData;
+            return this.futureResult;
         }
         if (Future.class.isAssignableFrom(resultRawClass)) {
+            this.futureResult = resultData;
             this.resultData = (T) resultData;
             return resultData;
         }
@@ -334,7 +408,15 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
         return resultType;
     }
 
+    public Class getResultRawClass() {
+        return resultRawClass;
+    }
+
     public T getResultData() {
+        // 声明返回 Future 时始终优先返回独立 futureResult 槽位，避免被异步工作线程写入的业务结果覆盖
+        if (resultRawClass != null && Future.class.isAssignableFrom(resultRawClass) && futureResult != null) {
+            return (T) futureResult;
+        }
         return resultData;
     }
 

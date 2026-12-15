@@ -147,6 +147,11 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
     protected volatile Throwable exception;
 
     /**
+     * 响应结果反序列化转换阶段记录的异常（与 HTTP 网络异常解耦，避免重复执行 SuccessWhen）
+     */
+    private volatile Throwable resultConversionException;
+
+    /**
      * 响应内容反序列化成对象后的结果
      */
     volatile Optional<T> result;
@@ -473,6 +478,16 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
      */
     @Override
     public Optional<T> getResultOpt() {
+        // 若结果转换阶段已记录失败且未显式覆盖结果，直接重抛转换异常，避免流关闭后静默返空或二次解析退回 String
+        if (result == null && resultConversionException != null) {
+            if (resultConversionException instanceof RuntimeException) {
+                throw (RuntimeException) resultConversionException;
+            }
+            if (resultConversionException instanceof Error) {
+                throw (Error) resultConversionException;
+            }
+            throw new ForestRuntimeException(resultConversionException);
+        }
         if (result == null && isReceivedResponseData()) {
             Type type = request.getLifeCycleHandler().getResultType();
             if (type == null) {
@@ -486,17 +501,24 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
             } else {
                 final Class<?> clazz = ReflectUtils.toClass(type);
                 if (Optional.class.isAssignableFrom(clazz) || ForestResponse.class.isAssignableFrom(clazz)) {
-                    Type argType = ReflectUtils.getGenericArgument(clazz);
+                    // 必须传入保留泛型实参的 type 而非已擦除的 clazz，修复 ForestResponse<T>/Optional<T> 恒退化为 String 的问题
+                    Type argType = ReflectUtils.getGenericArgument(type);
                     if (argType == null) {
                         argType = String.class;
                     }
                     result = Optional.ofNullable(get(argType));
                 } else if (Res.class.isAssignableFrom(clazz)) {
                     final ParameterizedType parameterizedType = ReflectUtils.toParameterizedType(type);
-                    final Type[] typeArray = parameterizedType.getActualTypeArguments();
-                    if (typeArray.length > 0) {
-                        final Type argType = typeArray[0];
-                        result = Optional.ofNullable((T) get(argType));
+                    if (parameterizedType != null) {
+                        final Type[] typeArray = parameterizedType.getActualTypeArguments();
+                        if (typeArray.length > 0) {
+                            final Type argType = typeArray[0];
+                            result = Optional.ofNullable((T) get(argType));
+                        } else {
+                            result = Optional.ofNullable((T) get(String.class));
+                        }
+                    } else {
+                        result = Optional.ofNullable((T) get(String.class));
                     }
                 } else {
                     result = Optional.ofNullable(get(type));
@@ -538,6 +560,46 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
         } else {
             this.result = Optional.ofNullable(result);
         }
+    }
+
+    /**
+     * 是否已显式设置过响应结果（包含显式调用 {@code setResult(null)}）
+     *
+     * @return {@code true}: 已设置结果，{@code false}: 尚未设置
+     */
+    public boolean hasResult() {
+        return this.result != null;
+    }
+
+    /**
+     * 标记响应体向目标 Java 类型反序列化失败
+     * <p>直接记录转换异常并使 {@link #isSuccess()} 返回 {@code false}，不重置 {@code success} 缓存，避免重复触发自定义 {@link SuccessWhen}</p>
+     *
+     * @param exception 转换阶段抛出的异常
+     */
+    public void markResultConversionFailed(Throwable exception) {
+        if (exception != null) {
+            this.resultConversionException = exception;
+            if (this.exception == null) {
+                this.exception = exception;
+            }
+        }
+    }
+
+    /**
+     * 是否记录了结果转换失败异常
+     *
+     * @return {@code true}: 结果转换阶段已失败
+     */
+    public boolean hasResultConversionException() {
+        return this.resultConversionException != null;
+    }
+
+    /**
+     * 快速中止并关闭底层响应（失败/早退路径优先断开底层连接，避免排空未消费的大响应流）
+     */
+    public void abortAndClose() {
+        close();
     }
 
     /**
@@ -691,6 +753,10 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
      */
     @Override
     public boolean isSuccess() {
+        // 结果转换阶段明确失败时直接判定为失败，不重跑 SuccessWhen
+        if (resultConversionException != null) {
+            return false;
+        }
         if (success == null) {
             if (request != null) {
                 if (request.getSuccessWhen() != null) {

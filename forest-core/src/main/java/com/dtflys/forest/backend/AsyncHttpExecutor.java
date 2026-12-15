@@ -7,9 +7,12 @@ import com.dtflys.forest.http.ForestFuture;
 import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.ForestResponse;
 import com.dtflys.forest.http.ForestResponseFactory;
+import com.dtflys.forest.logging.ForestLogger;
 import com.dtflys.forest.logging.MdcContextUtils;
 import com.dtflys.forest.reflection.MethodLifeCycleHandler;
+import com.dtflys.forest.utils.ReflectUtils;
 
+import java.lang.reflect.Type;
 import java.util.Date;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -26,6 +29,8 @@ import java.util.function.Supplier;
  * @since 1.5.12
  */
 public class AsyncHttpExecutor<T> implements HttpExecutor {
+
+    private static final ForestLogger log = ForestLogger.getLogger(AsyncHttpExecutor.class);
 
     protected final ForestConfiguration configuration;
 
@@ -143,24 +148,51 @@ public class AsyncHttpExecutor<T> implements HttpExecutor {
         return syncExecutor.getRequest();
     }
 
+    private boolean isFutureReturnType(final LifeCycleHandler lifeCycleHandler) {
+        if (lifeCycleHandler instanceof MethodLifeCycleHandler) {
+            final Class<?> rawClass = ((MethodLifeCycleHandler<?>) lifeCycleHandler).getResultRawClass();
+            return rawClass != null && Future.class.isAssignableFrom(rawClass);
+        }
+        final Type resultType = lifeCycleHandler != null ? lifeCycleHandler.getResultType() : null;
+        if (resultType != null) {
+            final Class<?> rawClass = ReflectUtils.toClass(resultType);
+            return rawClass != null && Future.class.isAssignableFrom(rawClass);
+        }
+        return false;
+    }
+
     @Override
     public void execute(LifeCycleHandler lifeCycleHandler) {
         final ThreadPoolExecutor pool = AsyncThreadPools.getOrCreate(configuration);
         final AsyncTask<T> task = new AsyncTask<>(syncExecutor, lifeCycleHandler);
         final CompletableFuture<ForestResponse<T>> future = CompletableFuture.supplyAsync(task, pool);
         future.exceptionally(ex -> {
-            // 仅在底层同步执行尚未进入 handleSyncWithException（response 为空）时兜底转交，避免线程池异常静默丢失或重复触发 onError
-            if (lifeCycleHandler instanceof MethodLifeCycleHandler
-                    && ((MethodLifeCycleHandler<?>) lifeCycleHandler).getResponse() != null) {
-                return null;
-            }
             final Throwable cause = ex instanceof CompletionException && ex.getCause() != null
                     ? ex.getCause() : ex;
+            // 若底层已进入 handleSyncWithException（response 非空），避免重复触发 onError；
+            // 但对无 Future 返回值的回调型异步请求，必须恢复 MDC 并记录日志，防止 OnError/OnSuccess 内部异常静默丢失
+            if (lifeCycleHandler instanceof MethodLifeCycleHandler
+                    && ((MethodLifeCycleHandler<?>) lifeCycleHandler).getResponse() != null) {
+                if (!isFutureReturnType(lifeCycleHandler) && getRequest().isLogEnabled()) {
+                    final Map<String, String> previousMdc = MdcContextUtils.apply(task.mdcContext);
+                    try {
+                        log.error("[Forest] Uncaught exception in async request execution: {}", cause.getMessage(), cause);
+                    } finally {
+                        MdcContextUtils.restore(previousMdc);
+                    }
+                }
+                return null;
+            }
             final Map<String, String> previousMdc = MdcContextUtils.apply(task.mdcContext);
             try {
                 final ForestResponse<T> errorResponse = syncExecutor.getResponseFactory()
                         .createResponse(getRequest(), null, lifeCycleHandler, cause, new Date());
                 lifeCycleHandler.handleSyncWithException(getRequest(), errorResponse, cause);
+            } catch (Throwable fallbackEx) {
+                MethodLifeCycleHandler.addSuppressedSafe(fallbackEx, cause);
+                if (!isFutureReturnType(lifeCycleHandler) && getRequest().isLogEnabled()) {
+                    log.error("[Forest] Uncaught exception in async fallback error handler: {}", fallbackEx.getMessage(), fallbackEx);
+                }
             } finally {
                 MdcContextUtils.restore(previousMdc);
             }
