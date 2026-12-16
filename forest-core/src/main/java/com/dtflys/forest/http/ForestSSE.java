@@ -104,7 +104,7 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
             this.request.setLifeCycleHandler(new MethodLifeCycleHandler<InputStream>(InputStream.class, InputStream.class) {});
             final Class<?> clazz = this.getClass();
             final Method[] methods = ReflectUtils.getMethods(clazz);
-            final List<Interceptor> interceptors = request.getInterceptorChain().getInterceptors();
+            final Interceptor[] interceptors = request.getInterceptorChain().getInterceptorSnapshot();
             for (final Interceptor interceptor : interceptors) {
                 if (interceptor instanceof SSEInterceptor) {
                     final Class<?> interceptorClass = interceptor.getClass();
@@ -699,7 +699,7 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
 
 
     private void doOnOpen(final EventSource eventSource) {
-        final List<Interceptor> interceptors = eventSource.request().getInterceptorChain().getInterceptors();
+        final Interceptor[] interceptors = eventSource.request().getInterceptorChain().getInterceptorSnapshot();
         for (Interceptor interceptor : interceptors) {
             if (interceptor instanceof SSEInterceptor) {
                 ((SSEInterceptor) interceptor).onSSEOpen(eventSource);
@@ -724,7 +724,7 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
         final ForestRequest request = eventSource.request();
         final ForestResponse response = eventSource.response();
         try {
-            final List<Interceptor> interceptors = request.getInterceptorChain().getInterceptors();
+            final Interceptor[] interceptors = request.getInterceptorChain().getInterceptorSnapshot();
             for (Interceptor interceptor : interceptors) {
                 if (interceptor instanceof SSEInterceptor) {
                     ((SSEInterceptor) interceptor).onSSEClose(eventSource);
@@ -767,7 +767,7 @@ public class ForestSSE implements ForestSSEListener<ForestSSE> {
     }
     
     private void doOnMessage(EventSource eventSource, String name, String value, SSESink sink) {
-        final List<Interceptor> interceptors = eventSource.request().getInterceptorChain().getInterceptors();
+        final Interceptor[] interceptors = eventSource.request().getInterceptorChain().getInterceptorSnapshot();
         for (Interceptor interceptor : interceptors) {
             if (interceptor instanceof SSEInterceptor) {
                 SSEInterceptor sseInterceptor = (SSEInterceptor) interceptor;

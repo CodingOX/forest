@@ -364,4 +364,16 @@ public interface Interceptor<T> extends
         return ret != null && ret;
     }
 
+    /**
+     * 获取拦截器执行顺序（值越小越先执行，默认 {@code 0}）。
+     * <p>相同 order 值的拦截器严格保持注册先后顺序（稳定排序）。
+     * <p>全链路生命周期回调（{@code onInvokeMethod}、{@code beforeExecute}、{@code onBodyEncode}、
+     * {@code onResponse}、{@code onSuccess}、{@code onError}、{@code afterExecute} 等）均按此顺序依次执行。
+     *
+     * @return 顺序值，默认 {@code 0}
+     */
+    default int getOrder() {
+        return 0;
+    }
+
 }
