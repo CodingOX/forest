@@ -36,6 +36,8 @@ import com.dtflys.forest.http.body.ByteArrayRequestBody;
 import com.dtflys.forest.http.body.NameValueRequestBody;
 import com.dtflys.forest.http.body.ObjectRequestBody;
 import com.dtflys.forest.http.body.StringRequestBody;
+import com.dtflys.forest.reflection.ForestVariable;
+import com.dtflys.forest.utils.ForestDataType;
 
 import java.lang.reflect.Array;
 import java.nio.charset.Charset;
@@ -126,8 +128,10 @@ public interface ForestJsonConverter extends ForestConverter<String>, ForestEnco
                     final String contentStr = ((StringRequestBody) single).getContent();
                     return contentStr == null ? new byte[0] : contentStr.getBytes(cs);
                 }
-                if (single instanceof BinaryRequestBody) {
-                    return single.getByteArray();
+                if (single instanceof BinaryRequestBody
+                        || (single != null && single.getDefaultBodyType() == ForestDataType.BINARY)) {
+                    final byte[] bytes = single.getByteArray();
+                    return bytes != null ? bytes : new byte[0];
                 }
             }
             for (final ForestRequestBody bodyItem : bodyList) {
@@ -149,6 +153,9 @@ public interface ForestJsonConverter extends ForestConverter<String>, ForestEnco
                         if (options.shouldIgnore(value)) {
                             continue;
                         }
+                    } else if (value instanceof ForestVariable) {
+                        // options 为空时亦须解包 ConstantVariable / ForestVariable，防止把包装对象序列化进 JSON
+                        value = ForestVariable.getValue((ForestVariable) value, request);
                     }
                     jsonMap.put(name, value);
                 } else if (bodyItem instanceof StringRequestBody) {
