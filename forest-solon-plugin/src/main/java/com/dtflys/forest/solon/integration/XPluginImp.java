@@ -21,6 +21,7 @@ import org.noear.solon.core.AppContext;
 import org.noear.solon.core.BeanWrap;
 import org.noear.solon.core.Plugin;
 import org.noear.solon.core.Props;
+import org.noear.solon.core.event.AppLoadEndEvent;
 import org.noear.solon.core.handle.UploadedFile;
 
 import java.util.Arrays;
@@ -77,6 +78,10 @@ public class XPluginImp implements Plugin {
 
         //1.构建配转走
         ForestConfiguration config = forestBeanBuilder.build();
+
+        // 在 Solon 全部 Bean 扫描装配完成后再触发 LogHandler 延迟解析与就绪标记，避免建表阶段漏掉容器 Bean
+        context.onEvent(AppLoadEndEvent.class, event ->
+                forestBeanBuilder.bindSolonLogHandler(config, forestBeanBuilder.getConfiguredLogHandlerClass(), true));
 
         //2.添加必要拦截器
         if (config.getInterceptors() != null) {

@@ -255,6 +255,21 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
     private ForestLogHandler logHandler;
 
     /**
+     * 日志处理器读写与延迟初始化互斥锁
+     */
+    private final transient Object logHandlerLock = new Object();
+
+    /**
+     * 可选的延迟日志处理器初始化回调（供 Spring/Boot/Solon 容器在依赖就绪后绑定）
+     */
+    private transient volatile Runnable logHandlerInitializer;
+
+    /**
+     * 配置实例级对象缓存（隔离需要 (ForestConfiguration) 构造参数的扩展点实例，随配置实例生命周期自然回收）
+     */
+    private final transient Map<Class<?>, Object> configBoundObjectCache = new ConcurrentHashMap<>();
+
+    /**
      * 是否缓存请求接口实例
      */
     private boolean cacheEnabled = true;
@@ -770,16 +785,35 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @param <T> Forest对象接口类泛型
      * @return Forest对象实例
      */
+    @SuppressWarnings("unchecked")
     public <T> T getForestObject(Class<T> clazz, boolean singleton) {
         if (singleton) {
-            return getForestObjectFactory().getObject(clazz);
+            return getForestObjectFactory().getObject(clazz, this);
         }
         try {
-            final Constructor<T> constructor = clazz.getConstructor();
+            final Constructor<T> constructor = clazz.getDeclaredConstructor();
+            constructor.setAccessible(true);
             return constructor.newInstance();
-        } catch (NoSuchMethodException | InvocationTargetException | InstantiationException | IllegalAccessException e) {
+        } catch (NoSuchMethodException noArgMissing) {
+            return DefaultObjectFactory.instantiateWithConfiguration(clazz, this, false);
+        } catch (InvocationTargetException e) {
+            final Throwable target = e.getTargetException() != null ? e.getTargetException() : e;
+            if (target instanceof ForestRuntimeException) {
+                throw (ForestRuntimeException) target;
+            }
+            throw new ForestRuntimeException(target);
+        } catch (InstantiationException | IllegalAccessException e) {
             throw new ForestRuntimeException(e);
         }
+    }
+
+    /**
+     * 获取当前配置实例专属的对象缓存（供带 {@link ForestConfiguration} 构造参数的实例隔离缓存使用）
+     *
+     * @return 配置级对象缓存 Map
+     */
+    public Map<Class<?>, Object> getConfigBoundObjectCache() {
+        return configBoundObjectCache;
     }
 
 
@@ -1345,7 +1379,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (baseAddressSourceClass == null) {
             return null;
         }
-        return getForestObjectFactory().getObject(baseAddressSourceClass);
+        return getForestObjectFactory().getObject(baseAddressSourceClass, this);
     }
 
     /**
@@ -1520,22 +1554,95 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
     }
 
     /**
-     * 获取日志处理器
+     * 获取日志处理器（若挂有容器延迟初始化回调，先尝试按需绑定）
      *
      * @return 日志处理器接口实例
      */
     public ForestLogHandler getLogHandler() {
+        final Runnable initializer = this.logHandlerInitializer;
+        if (initializer != null) {
+            initializer.run();
+        }
         return logHandler;
     }
 
     /**
-     * 设置日志处理器
+     * 直接获取当前日志处理器（不触发延迟初始化回调），仅供容器监听器内部检查使用
+     *
+     * @return 日志处理器接口实例
+     */
+    public ForestLogHandler getLogHandlerDirect() {
+        return logHandler;
+    }
+
+    /**
+     * 获取延迟日志处理器初始化回调
+     *
+     * @return 初始化回调，未配置或已完成时为 {@code null}
+     */
+    public Runnable getLogHandlerInitializer() {
+        return logHandlerInitializer;
+    }
+
+    /**
+     * 设置延迟日志处理器初始化回调（传入 {@code null} 可解除引用防容器泄漏）
+     *
+     * @param logHandlerInitializer 延迟初始化回调
+     * @return 当前ForestConfiguration实例
+     */
+    public ForestConfiguration setLogHandlerInitializer(Runnable logHandlerInitializer) {
+        synchronized (logHandlerLock) {
+            this.logHandlerInitializer = logHandlerInitializer;
+        }
+        return this;
+    }
+
+    /**
+     * 在互斥锁内原子发布容器解析得到的日志处理器：
+     * 仅当 {@link #logHandlerInitializer} 仍有效（未被显式 {@link #setLogHandler(ForestLogHandler)} 抢先覆写）时才更新并置空回调。
+     *
+     * @param resolvedHandler 容器解析出的日志处理器
+     * @return 若成功发布返回 {@code true}；若已被用户编程式覆写而跳过返回 {@code false}
+     */
+    public boolean applyResolvedLogHandler(ForestLogHandler resolvedHandler) {
+        synchronized (logHandlerLock) {
+            if (this.logHandlerInitializer == null) {
+                return false;
+            }
+            if (resolvedHandler != null) {
+                this.logHandler = resolvedHandler;
+            }
+            this.logHandlerInitializer = null;
+            return true;
+        }
+    }
+
+    /**
+     * 直接设置日志处理器（不改变 {@link #logHandlerInitializer} 状态），仅供内部使用
+     *
+     * @param logHandler 日志处理器接口实例
+     * @return 当前ForestConfiguration实例
+     */
+    public ForestConfiguration setLogHandlerDirect(ForestLogHandler logHandler) {
+        synchronized (logHandlerLock) {
+            this.logHandler = logHandler;
+        }
+        return this;
+    }
+
+    /**
+     * 设置日志处理器（传入非空处理器时同步清除延迟绑定回调，防止后续容器事件覆写用户编程式配置）
      *
      * @param logHandler 日志处理器接口实例
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setLogHandler(ForestLogHandler logHandler) {
-        this.logHandler = logHandler;
+        synchronized (logHandlerLock) {
+            this.logHandler = logHandler;
+            if (logHandler != null) {
+                this.logHandlerInitializer = null;
+            }
+        }
         return this;
     }
 
@@ -1601,9 +1708,9 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
 
     public RejectedExecutionHandler getAsyncRejectPolicy() {
         if (asyncRejectPolicyClass == null) {
-            return getForestObjectFactory().getObject(RejectedExecutionHandler.class);
+            return getForestObjectFactory().getObject(RejectedExecutionHandler.class, this);
         }
-        return getForestObjectFactory().getObject(asyncRejectPolicyClass);
+        return getForestObjectFactory().getObject(asyncRejectPolicyClass, this);
     }
 
     /**
@@ -1635,7 +1742,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (retryWhenClass == null) {
             return null;
         }
-        return getForestObjectFactory().getObject(retryWhenClass);
+        return getForestObjectFactory().getObject(retryWhenClass, this);
     }
 
     /**
@@ -1658,7 +1765,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (successWhenClass == null) {
             return null;
         }
-        return getForestObjectFactory().getObject(successWhenClass);
+        return getForestObjectFactory().getObject(successWhenClass, this);
     }
 
     /**

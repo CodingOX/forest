@@ -29,11 +29,11 @@ public class BaseLogHandlerLifeCycle implements BaseAnnotationLifeCycle<LogHandl
             interfaceProxyHandler.setBaseLogConfiguration(logConfiguration);
         }
         Class<? extends ForestLogHandler> logHandlerClass = annotation.value();
-        ForestLogHandler logHandler = configuration.getForestObject(logHandlerClass);
-        if (logHandler != null) {
-            logConfiguration.setLogHandler(logHandler);
-        } else {
-            logConfiguration.setLogHandler(configuration.getLogHandler());
+        // 仅记录类型与所属配置，推迟至首次读取 getLogHandler() 时通过容器工厂解析，避免代理初始化期过早取 Bean
+        logConfiguration.setConfiguration(configuration);
+        if (logHandlerClass != null) {
+            logConfiguration.setLogHandlerClass(logHandlerClass);
+            logConfiguration.setLogHandler(null);
         }
     }
 

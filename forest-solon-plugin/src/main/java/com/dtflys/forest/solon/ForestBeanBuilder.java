@@ -7,7 +7,9 @@ import com.dtflys.forest.converter.ForestConverter;
 import com.dtflys.forest.converter.auto.DefaultAutoConverter;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.interceptor.SolonInterceptorFactory;
+import com.dtflys.forest.logging.DefaultLogHandler;
 import com.dtflys.forest.logging.ForestLogHandler;
+import com.dtflys.forest.logging.ForestLogger;
 import com.dtflys.forest.reflection.SolonObjectFactory;
 import com.dtflys.forest.solon.properties.ForestConfigurationProperties;
 import com.dtflys.forest.solon.properties.ForestConvertProperties;
@@ -35,6 +37,8 @@ import java.util.*;
  * @since 1.11
  * */
 public class ForestBeanBuilder {
+    private static final ForestLogger log = ForestLogger.getLogger(ForestBeanBuilder.class);
+
     private SolonForestProperties properties;
     private SolonObjectFactory forestObjectFactory;
 
@@ -63,10 +67,17 @@ public class ForestBeanBuilder {
         
         ForestConfiguration forestConfiguration = Forest.config(id);
 
-        Class<? extends ForestLogHandler> logHandlerClass = forestConfigurationProperties.getLogHandler();
-        ForestLogHandler logHandler = logHandlerClass != null ?
-                forestConfiguration.getForestObject(logHandlerClass) : forestConfiguration.getLogHandler();
-        
+        // 先挂载属性与容器工厂，再延迟/按需解析 LogHandler，避免提前退化为 DefaultObjectFactory
+        forestConfiguration.setProperties(properties);
+        forestConfiguration.setForestObjectFactory(forestObjectFactory);
+        forestConfiguration.setInterceptorFactory(forestInterceptorFactory);
+
+        final Class<? extends ForestLogHandler> logHandlerClass = forestConfigurationProperties.getLogHandler();
+        if (forestObjectFactory != null) {
+            forestObjectFactory.setContainerReady(false);
+        }
+        forestConfiguration.setLogHandlerInitializer(() -> bindSolonLogHandler(forestConfiguration, logHandlerClass, false));
+
         forestConfiguration.setMaxAsyncThreadSize(forestConfigurationProperties.getMaxAsyncThreadSize());
         forestConfiguration.setMaxAsyncQueueSize(forestConfigurationProperties.getMaxAsyncQueueSize());
         forestConfiguration.setAsyncRejectPolicyClass(forestConfigurationProperties.getAsyncRejectPolicyClass());
@@ -88,7 +99,6 @@ public class ForestBeanBuilder {
         forestConfiguration.setLogResponseStatus(forestConfigurationProperties.isLogResponseStatus());
         forestConfiguration.setLogResponseHeaders(forestConfigurationProperties.isLogResponseHeaders());
         forestConfiguration.setLogResponseContent(forestConfigurationProperties.isLogResponseContent());
-        forestConfiguration.setLogHandler(logHandler);
         forestConfiguration.setBackendName(forestConfigurationProperties.getBackend());
         forestConfiguration.setBaseAddressScheme(forestConfigurationProperties.getBaseAddressScheme());
         forestConfiguration.setBaseAddressHost(forestConfigurationProperties.getBaseAddressHost());
@@ -109,11 +119,6 @@ public class ForestBeanBuilder {
 
         forestConfiguration.setSslKeyStores(sslKeystoreMap);
 
-
-        forestConfiguration.setProperties(properties);
-        forestConfiguration.setForestObjectFactory(forestObjectFactory);
-        forestConfiguration.setInterceptorFactory(forestInterceptorFactory);
-
         Map<String, Class> filters = forestConfigurationProperties.getFilters();
         for (Map.Entry<String, Class> entry : filters.entrySet()) {
             String filterName = entry.getKey();
@@ -131,6 +136,58 @@ public class ForestBeanBuilder {
         }
 
         return forestConfiguration;
+    }
+
+    /**
+     * 在 Solon 容器加载完成（或首次访问且已被注册 Bean 就绪）时解析并原子发布 {@link ForestLogHandler}
+     */
+    public void bindSolonLogHandler(
+            final ForestConfiguration forestConfiguration,
+            final Class<? extends ForestLogHandler> configuredLogHandlerClass,
+            final boolean containerReadyNow) {
+        if (forestConfiguration == null || forestConfiguration.getLogHandlerInitializer() == null) {
+            return;
+        }
+        if (containerReadyNow && forestObjectFactory != null) {
+            forestObjectFactory.setContainerReady(true);
+        }
+        ForestLogHandler resolved = null;
+        final boolean hasExplicitCustomClass = configuredLogHandlerClass != null
+                && configuredLogHandlerClass != DefaultLogHandler.class;
+        if (hasExplicitCustomClass) {
+            resolved = forestObjectFactory != null ? forestObjectFactory.getBeanIfPresent(configuredLogHandlerClass) : null;
+            if (resolved == null) {
+                if (!containerReadyNow) {
+                    return;
+                }
+                resolved = forestConfiguration.getForestObject(configuredLogHandlerClass);
+            }
+        } else if (forestObjectFactory != null && forestObjectFactory.isReady() || containerReadyNow) {
+            if (forestObjectFactory != null) {
+                // 过滤 DefaultLogHandler，仅识别自定义实现的容器中 Bean
+                final List<ForestLogHandler> customBeans = new ArrayList<>();
+                final org.noear.solon.core.AppContext ctx = forestObjectFactory.getAppContext();
+                if (ctx != null) {
+                    for (ForestLogHandler candidate : ctx.getBeansOfType(ForestLogHandler.class)) {
+                        if (candidate != null && candidate.getClass() != DefaultLogHandler.class) {
+                            customBeans.add(candidate);
+                        }
+                    }
+                }
+                if (customBeans.size() == 1) {
+                    resolved = customBeans.get(0);
+                } else if (customBeans.size() > 1) {
+                    log.warn("[Forest] Multiple custom ForestLogHandler beans found in Solon context; keeping DefaultLogHandler.");
+                }
+            }
+        } else {
+            return;
+        }
+        forestConfiguration.applyResolvedLogHandler(resolved);
+    }
+
+    public Class<? extends ForestLogHandler> getConfiguredLogHandlerClass() {
+        return forestConfigurationProperties.getLogHandler();
     }
 
 

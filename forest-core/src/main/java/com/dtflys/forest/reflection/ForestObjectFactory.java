@@ -1,5 +1,7 @@
 package com.dtflys.forest.reflection;
 
+import com.dtflys.forest.config.ForestConfiguration;
+
 /**
  * Forest对象工厂
  * <p>适用于Forest相关接口(非请求客户端接口)和回调函数的工厂接口
@@ -20,6 +22,27 @@ public interface ForestObjectFactory {
      * @return Forest对象实例
      */
     <T> T getObject(Class<T> clazz);
+
+    /**
+     * 按指定全局配置获取Forest接口对象（支持需要 {@link ForestConfiguration} 构造参数的实例与配置级缓存隔离）
+     *
+     * @param clazz         Forest对象接口类
+     * @param configuration Forest全局配置对象
+     * @param <T>           Forest对象接口类泛型
+     * @return Forest对象实例
+     */
+    default <T> T getObject(Class<T> clazz, ForestConfiguration configuration) {
+        return getObject(clazz);
+    }
+
+    /**
+     * 判断底层对象容器是否已就绪（Spring/Solon 等 DI 容器未激活或未刷新完成时返回 {@code false}，避免提前缓存未注入的裸实例）
+     *
+     * @return 就绪返回 {@code true}，否则返回 {@code false}
+     */
+    default boolean isReady() {
+        return true;
+    }
 
     /**
      * 注册构造对象接口

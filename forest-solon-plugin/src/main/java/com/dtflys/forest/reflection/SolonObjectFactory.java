@@ -1,5 +1,6 @@
 package com.dtflys.forest.reflection;
 
+import com.dtflys.forest.config.ForestConfiguration;
 import org.noear.solon.core.AppContext;
 
 /**
@@ -8,20 +9,25 @@ import org.noear.solon.core.AppContext;
  */
 public class SolonObjectFactory extends DefaultObjectFactory{
     final AppContext context;
+    private volatile boolean containerReady = true;
+
     public SolonObjectFactory(AppContext context){
         this.context = context;
     }
 
-    /**
-     * 获取Forest接口对象(Spring方式)
-     * <p>适用于Forest相关接口(非请求客户端接口)和回调函数的工厂接口
-     * <p>当这些类没有实例的情况下，会先实例化并缓存下来，以后再取会通过缓存获取对象
-     * <p>实例化方式：通过Spring上下文获取Bean
-     *
-     * @param clazz Forest对象接口类
-     * @param <T> Forest对象接口类泛型
-     * @return Forest对象实例
-     */
+    public void setContainerReady(boolean containerReady) {
+        this.containerReady = containerReady;
+    }
+
+    @Override
+    public boolean isReady() {
+        return containerReady && context != null;
+    }
+
+    public AppContext getAppContext() {
+        return context;
+    }
+
     /**
      * 仅从 Solon 容器查找已注册的 Bean（容器内不存在时返回 null，不新建裸实例）
      */
@@ -34,18 +40,32 @@ public class SolonObjectFactory extends DefaultObjectFactory{
 
     @Override
     public <T> T getObject(Class<T> clazz) {
-        T bean = getObjectFromCache(clazz);
+        return getObject(clazz, null);
+    }
 
-        if (bean == null) {
+    @Override
+    public <T> T getObject(Class<T> clazz, ForestConfiguration configuration) {
+        if (clazz == null) {
+            return null;
+        }
+        T bean = getObjectFromCache(clazz);
+        if (bean != null) {
+            return bean;
+        }
+        if (context != null) {
+            // 先查容器内已注册 Bean；容器无注册时按策略尝试 getBeanOrNew（仅当存在无参构造时可成功）
+            bean = context.getBean(clazz);
+            if (bean != null) {
+                return bean;
+            }
             try {
                 bean = context.getBeanOrNew(clazz);
             } catch (Throwable ignored) {
             }
-
-            if (bean == null) {
-                bean = super.getObject(clazz);
+            if (bean != null) {
+                return bean;
             }
         }
-        return bean;
+        return super.getObject(clazz, configuration);
     }
 }

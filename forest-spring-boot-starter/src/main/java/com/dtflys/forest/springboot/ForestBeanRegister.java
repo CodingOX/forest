@@ -11,6 +11,7 @@ import com.dtflys.forest.reflection.SpringForestObjectFactory;
 import com.dtflys.forest.scanner.ClassPathClientScanner;
 import com.dtflys.forest.schema.ForestConfigurationBeanDefinitionParser;
 import com.dtflys.forest.spring.ConverterBeanListener;
+import com.dtflys.forest.spring.ForestLogHandlerBeanListener;
 import com.dtflys.forest.springboot.annotation.ForestScannerRegister;
 import com.dtflys.forest.springboot.properties.ForestConfigurationProperties;
 import com.dtflys.forest.springboot.properties.ForestConvertProperties;
@@ -99,16 +100,6 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRe
         }
 
         Class<? extends ForestLogHandler> logHandlerClass = forestConfigurationProperties.getLogHandler();
-        ForestLogHandler logHandler = null;
-        if (logHandlerClass != null) {
-            try {
-                logHandler = logHandlerClass.newInstance();
-            } catch (InstantiationException e) {
-                throw new ForestRuntimeException(e);
-            } catch (IllegalAccessException e) {
-                throw new ForestRuntimeException(e);
-            }
-        }
 
         beanDefinitionBuilder
                 .addPropertyValue("maxAsyncThreadSize", forestConfigurationProperties.getMaxAsyncThreadSize())
@@ -132,7 +123,6 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRe
                 .addPropertyValue("logResponseStatus", forestConfigurationProperties.isLogResponseStatus())
                 .addPropertyValue("logResponseHeaders", forestConfigurationProperties.isLogResponseHeaders())
                 .addPropertyValue("logResponseContent", forestConfigurationProperties.isLogResponseContent())
-                .addPropertyValue("logHandler", logHandler)
                 .addPropertyValue("backendName", forestConfigurationProperties.getBackend())
                 .addPropertyValue("backendClientCacheMaxSize", forestConfigurationProperties.getBackendClientCacheMaxSize())
                 .addPropertyValue("backendClientCacheExpireTime", forestConfigurationProperties.getBackendClientCacheExpireTime())
@@ -164,9 +154,16 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRe
         beanFactory.registerBeanDefinition(id, beanDefinition);
 
         ForestConfiguration configuration = applicationContext.getBean(id, ForestConfiguration.class);
+        if (forestObjectFactory != null) {
+            // 在延迟监听器完成容器就绪回调前标记未就绪，避免 @LogHandler 在容器尚未刷新完成时缓存裸实例
+            forestObjectFactory.setContainerReady(false);
+        }
         configuration.setProperties(properties);
         configuration.setForestObjectFactory(forestObjectFactory);
         configuration.setInterceptorFactory(forestInterceptorFactory);
+
+        final ForestLogHandlerBeanListener logHandlerListener = registerLogHandlerBeanListener(id, configuration, logHandlerClass);
+        configuration.setLogHandlerInitializer(logHandlerListener::ensureLogHandlerBound);
 
         Map<String, Class> filters = forestConfigurationProperties.getFilters();
         for (Map.Entry<String, Class> entry : filters.entrySet()) {
@@ -184,6 +181,22 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRe
         }
         configuration.setConverterInitializer(listener::ensureConvertersBound);
         return configuration;
+    }
+
+    public ForestLogHandlerBeanListener registerLogHandlerBeanListener(
+            String configId,
+            ForestConfiguration forestConfiguration,
+            Class<? extends ForestLogHandler> configuredLogHandlerClass) {
+        BeanDefinitionBuilder beanDefinitionBuilder = BeanDefinitionBuilder.genericBeanDefinition(ForestLogHandlerBeanListener.class);
+        beanDefinitionBuilder.setRole(BeanDefinition.ROLE_INFRASTRUCTURE);
+        BeanDefinition beanDefinition = beanDefinitionBuilder.getRawBeanDefinition();
+        beanDefinition.getPropertyValues().addPropertyValue("forestConfiguration", forestConfiguration);
+        beanDefinition.getPropertyValues().addPropertyValue("forestObjectFactory", forestObjectFactory);
+        beanDefinition.getPropertyValues().addPropertyValue("configuredLogHandlerClass", configuredLogHandlerClass);
+        BeanDefinitionRegistry beanFactory = (BeanDefinitionRegistry) applicationContext.getBeanFactory();
+        String beanName = configId + ".forestLogHandlerBeanListener";
+        beanFactory.registerBeanDefinition(beanName, beanDefinition);
+        return applicationContext.getBean(beanName, ForestLogHandlerBeanListener.class);
     }
 
     public ConverterBeanListener registerConverterBeanListener(ForestConfiguration forestConfiguration) {

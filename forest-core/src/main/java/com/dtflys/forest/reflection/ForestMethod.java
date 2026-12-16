@@ -40,6 +40,7 @@ import com.dtflys.forest.interceptor.InterceptorFactory;
 import com.dtflys.forest.lifecycles.BaseAnnotationLifeCycle;
 import com.dtflys.forest.lifecycles.MethodAnnotationLifeCycle;
 import com.dtflys.forest.lifecycles.ParameterAnnotationLifeCycle;
+import com.dtflys.forest.lifecycles.proxy.HTTPProxyLifeCycle;
 import com.dtflys.forest.lifecycles.method.RequestLifeCycle;
 import com.dtflys.forest.logging.DefaultLogHandler;
 import com.dtflys.forest.logging.LogConfiguration;
@@ -776,6 +777,7 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
         if (metaLogConfiguration == null && baseLogConfiguration != null) {
             metaLogConfiguration = baseLogConfiguration;
         }
+        Class<? extends ForestLogHandler> logHandlerClass = null;
         if (metaLogConfiguration != null) {
             logEnabled = metaLogConfiguration.isLogEnabled();
             logRequest = metaLogConfiguration.isLogRequest();
@@ -784,19 +786,19 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
             logResponseStatus = metaLogConfiguration.isLogResponseStatus();
             logResponseHeaders = metaLogConfiguration.isLogResponseHeaders();
             logResponseContent = metaLogConfiguration.isLogResponseContent();
-            logHandler = metaLogConfiguration.getLogHandler();
+            // 只读直接字段，防止在接口代理构造阶段过早触发 DI 解析或固化 DefaultLogHandler
+            logHandler = metaLogConfiguration.getLogHandlerDirect();
+            logHandlerClass = metaLogConfiguration.getLogHandlerClass();
             if (logHandler == null && baseLogConfiguration != null) {
-                logHandler = baseLogConfiguration.getLogHandler();
+                logHandler = baseLogConfiguration.getLogHandlerDirect();
             }
-        }
-        if (logHandler == null && configuration.getLogHandler() != null) {
-            logHandler = configuration.getLogHandler();
-        }
-        if (logHandler == null) {
-            logHandler = new DefaultLogHandler();
+            if (logHandlerClass == null && baseLogConfiguration != null) {
+                logHandlerClass = baseLogConfiguration.getLogHandlerClass();
+            }
         }
 
         logConfiguration = new LogConfiguration();
+        logConfiguration.setConfiguration(configuration);
         logConfiguration.setLogEnabled(logEnabled);
         logConfiguration.setLogRequest(logRequest);
         logConfiguration.setLogRequestHeaders(logRequestHeaders);
@@ -804,6 +806,7 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
         logConfiguration.setLogResponseStatus(logResponseStatus);
         logConfiguration.setLogResponseHeaders(logResponseHeaders);
         logConfiguration.setLogResponseContent(logResponseContent);
+        logConfiguration.setLogHandlerClass(logHandlerClass);
         logConfiguration.setLogHandler(logHandler);
 
 
@@ -831,12 +834,12 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
 
         if (encoderClass != null && !encoderClass.isInterface()
                 && ForestEncoder.class.isAssignableFrom(encoderClass)) {
-            this.encoder = configuration.getForestObjectFactory().getObject(encoderClass);
+            this.encoder = configuration.getForestObjectFactory().getObject(encoderClass, configuration);
         }
 
         if (decoderClass != null && !decoderClass.isInterface()
                 && ForestConverter.class.isAssignableFrom(decoderClass)) {
-            this.decoder = configuration.getForestObjectFactory().getObject(decoderClass);
+            this.decoder = configuration.getForestObjectFactory().getObject(decoderClass, configuration);
         }
     }
 
@@ -1519,6 +1522,11 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
                 request.addInterceptorAttributes(newAttrs.getInterceptorClass(), newAttrs);
             }
             for (final InterceptorAttributes attributes : request.getInterceptorAttributes().values()) {
+                // @HTTPProxy 已由 HTTPProxyLifeCycle.ProxySpec 接管合并与按需单次渲染，避免禁用时提前求值未定义属性
+                if (HTTPProxyLifeCycle.class == attributes.getInterceptorClass()
+                        && extensionParameters.containsKey(HTTPProxyLifeCycle.PARAM_KEY_EFFECTIVE_PROXY)) {
+                    continue;
+                }
                 request.getInterceptorAttributes(attributes.getInterceptorClass()).render(request, args);
             }
         }

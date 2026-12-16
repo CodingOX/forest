@@ -50,11 +50,22 @@ public class LogConfiguration {
      */
     private volatile ForestLogHandler logHandler;
 
+    /**
+     * 所属全局配置（用于延迟动态解析日志处理器，不在构造期提前固化默认快照）
+     */
+    private volatile ForestConfiguration configuration;
+
+    /**
+     * 延迟解析的日志处理器类型（由 @LogHandler 注解写入，推迟至首次 getLogHandler 时解析）
+     */
+    private volatile Class<? extends ForestLogHandler> logHandlerClass;
+
     public LogConfiguration() {
     }
 
     public LogConfiguration(ForestConfiguration configuration) {
         if (configuration != null) {
+            this.configuration = configuration;
             logEnabled = configuration.isLogEnabled();
             logRequest = configuration.isLogRequest();
             logRequestHeaders = configuration.isLogRequestHeaders();
@@ -62,7 +73,7 @@ public class LogConfiguration {
             logResponseStatus = configuration.isLogResponseStatus();
             logResponseHeaders = configuration.isLogResponseHeaders();
             logResponseContent = configuration.isLogResponseContent();
-            logHandler = configuration.getLogHandler();
+            // 不再在构造期拷贝 configuration.getLogHandler()，统一交由 getLogHandler() 实时委派
         }
     }
 
@@ -155,11 +166,46 @@ public class LogConfiguration {
     }
 
     /**
-     * 获取日志处理器
+     * 获取日志处理器：
+     * <ol>
+     *   <li>已显式设置或已完成延迟解析的 {@link #logHandler} 直接返回；</li>
+     *   <li>若存在 {@link #logHandlerClass} 与 {@link #configuration}，仅在对象工厂就绪时解析并缓存；</li>
+     *   <li>若仅关联了 {@link #configuration}，实时委派 {@code configuration.getLogHandler()}（不写入 {@link #logHandler} 快照）；</li>
+     *   <li>纯元数据态（{@code configuration == null && logHandler == null && logHandlerClass == null}）严格返回 {@code null}，保持 v1.x 契约。</li>
+     * </ol>
      *
      * @return 日志处理器接口实例
      */
     public ForestLogHandler getLogHandler() {
+        if (logHandler != null) {
+            return logHandler;
+        }
+        final ForestConfiguration cfg = this.configuration;
+        final Class<? extends ForestLogHandler> handlerCls = this.logHandlerClass;
+        if (handlerCls != null && cfg != null) {
+            if (!cfg.getForestObjectFactory().isReady()) {
+                // 容器尚未就绪时返回临时默认实例，绝不缓存污染
+                return new DefaultLogHandler();
+            }
+            final ForestLogHandler resolved = cfg.getForestObject(handlerCls);
+            if (resolved != null) {
+                this.logHandler = resolved;
+                return resolved;
+            }
+        }
+        if (cfg != null) {
+            final ForestLogHandler cfgHandler = cfg.getLogHandler();
+            return cfgHandler != null ? cfgHandler : new DefaultLogHandler();
+        }
+        return null;
+    }
+
+    /**
+     * 只读读取当前对象直接持有的日志处理器实例，不触发延迟解析或全局配置委派
+     *
+     * @return 直接持有的日志处理器实例，未设置时返回 {@code null}
+     */
+    public ForestLogHandler getLogHandlerDirect() {
         return logHandler;
     }
 
@@ -170,5 +216,21 @@ public class LogConfiguration {
      */
     public void setLogHandler(ForestLogHandler logHandler) {
         this.logHandler = logHandler;
+    }
+
+    public ForestConfiguration getConfiguration() {
+        return configuration;
+    }
+
+    public void setConfiguration(ForestConfiguration configuration) {
+        this.configuration = configuration;
+    }
+
+    public Class<? extends ForestLogHandler> getLogHandlerClass() {
+        return logHandlerClass;
+    }
+
+    public void setLogHandlerClass(Class<? extends ForestLogHandler> logHandlerClass) {
+        this.logHandlerClass = logHandlerClass;
     }
 }

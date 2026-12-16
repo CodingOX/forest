@@ -1,7 +1,10 @@
 package com.dtflys.forest.reflection;
 
+import com.dtflys.forest.config.ForestConfiguration;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -45,6 +48,12 @@ public class DefaultObjectFactory implements ForestObjectFactory {
      */
     @Override
     public <T> T getObject(final Class<T> clazz) {
+        return getObject(clazz, null);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T> T getObject(final Class<T> clazz, final ForestConfiguration configuration) {
         if (clazz == null) {
             return null;
         }
@@ -61,16 +70,122 @@ public class DefaultObjectFactory implements ForestObjectFactory {
                 return (T) obj;
             }
         }
+        if (clazz.isInterface()) {
+            return null;
+        }
+        // 优先尝试无参构造（保持既有单测与无参扩展点全局共享缓存语义）
         try {
-            if (!clazz.isInterface()) {
-                obj = clazz.newInstance();
-                forestObjectCache.put(clazz, obj);
-                return (T) obj;
+            final Constructor<T> noArgConstructor = clazz.getDeclaredConstructor();
+            noArgConstructor.setAccessible(true);
+            obj = noArgConstructor.newInstance();
+            final Object existing = forestObjectCache.putIfAbsent(clazz, obj);
+            return (T) (existing != null ? existing : obj);
+        } catch (NoSuchMethodException noArgMissing) {
+            // 无无参构造时，若传入了 ForestConfiguration，则回退尝试单参 (ForestConfiguration) 构造并存入配置级隔离缓存
+            if (configuration != null) {
+                return instantiateWithConfiguration(clazz, configuration, noArgMissing);
             }
+            throw new ForestRuntimeException(noArgMissing);
+        } catch (InvocationTargetException e) {
+            final Throwable target = e.getTargetException() != null ? e.getTargetException() : e;
+            if (target instanceof ForestRuntimeException) {
+                throw (ForestRuntimeException) target;
+            }
+            throw new ForestRuntimeException(target);
         } catch (InstantiationException | IllegalAccessException e) {
             throw new ForestRuntimeException(e);
         }
-        return null;
+    }
+
+    /**
+     * 使用 {@code (ForestConfiguration)} 构造器实例化对象，并在当前 {@link ForestConfiguration} 实例级缓存中做 DCL 隔离发布，
+     * 避免多配置实例共用同一对象工厂时发生配置串台。
+     */
+    @SuppressWarnings("unchecked")
+    public static <T> T instantiateWithConfiguration(
+            final Class<T> clazz,
+            final ForestConfiguration configuration,
+            final boolean cacheInConfig) {
+        return instantiateWithConfigurationInternal(clazz, configuration, null, cacheInConfig);
+    }
+
+    private <T> T instantiateWithConfiguration(
+            final Class<T> clazz,
+            final ForestConfiguration configuration,
+            final NoSuchMethodException noArgMissing) {
+        return instantiateWithConfigurationInternal(clazz, configuration, noArgMissing, true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T instantiateWithConfigurationInternal(
+            final Class<T> clazz,
+            final ForestConfiguration configuration,
+            final NoSuchMethodException noArgMissing,
+            final boolean cacheInConfig) {
+        final Map<Class<?>, Object> configCache = cacheInConfig ? configuration.getConfigBoundObjectCache() : null;
+        if (configCache != null) {
+            final Object cached = configCache.get(clazz);
+            if (cached != null) {
+                return (T) cached;
+            }
+        }
+        final Constructor<T> cfgConstructor = findConfigurationConstructor(clazz);
+        if (cfgConstructor == null) {
+            if (noArgMissing != null) {
+                throw new ForestRuntimeException(
+                        "[Forest] Failed to instantiate '" + clazz.getName()
+                                + "': neither no-arg constructor nor (ForestConfiguration) constructor was found.",
+                        noArgMissing);
+            }
+            throw new ForestRuntimeException(
+                    "[Forest] Failed to instantiate '" + clazz.getName()
+                            + "': neither no-arg constructor nor (ForestConfiguration) constructor was found.");
+        }
+        cfgConstructor.setAccessible(true);
+        if (configCache == null) {
+            return invokeConfigConstructor(cfgConstructor, configuration);
+        }
+        synchronized (configCache) {
+            final Object cached = configCache.get(clazz);
+            if (cached != null) {
+                return (T) cached;
+            }
+            final T instance = invokeConfigConstructor(cfgConstructor, configuration);
+            configCache.put(clazz, instance);
+            return instance;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> Constructor<T> findConfigurationConstructor(final Class<T> clazz) {
+        try {
+            return clazz.getDeclaredConstructor(ForestConfiguration.class);
+        } catch (NoSuchMethodException ignored) {
+            // 兼容子类声明超类参数构造器或特殊可见性场景
+            for (Constructor<?> candidate : clazz.getDeclaredConstructors()) {
+                final Class<?>[] pTypes = candidate.getParameterTypes();
+                if (pTypes.length == 1 && pTypes[0].isAssignableFrom(ForestConfiguration.class)) {
+                    return (Constructor<T>) candidate;
+                }
+            }
+            return null;
+        }
+    }
+
+    private static <T> T invokeConfigConstructor(
+            final Constructor<T> constructor,
+            final ForestConfiguration configuration) {
+        try {
+            return constructor.newInstance(configuration);
+        } catch (InvocationTargetException e) {
+            final Throwable target = e.getTargetException() != null ? e.getTargetException() : e;
+            if (target instanceof ForestRuntimeException) {
+                throw (ForestRuntimeException) target;
+            }
+            throw new ForestRuntimeException(target);
+        } catch (InstantiationException | IllegalAccessException e) {
+            throw new ForestRuntimeException(e);
+        }
     }
 
     @Override
