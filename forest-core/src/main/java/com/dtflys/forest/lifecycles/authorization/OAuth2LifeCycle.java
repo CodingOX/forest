@@ -6,8 +6,10 @@ import com.dtflys.forest.config.ForestConfiguration;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.extensions.OAuth2;
 import com.dtflys.forest.handler.OAuth2DefinitionHandler;
+import com.dtflys.forest.http.ForestAddress;
 import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.ForestResponse;
+import com.dtflys.forest.http.ForestURL;
 import com.dtflys.forest.interceptor.ForestInterceptor;
 import com.dtflys.forest.lifecycles.MethodAnnotationLifeCycle;
 import com.dtflys.forest.reflection.ForestMethod;
@@ -32,6 +34,26 @@ public class OAuth2LifeCycle implements MethodAnnotationLifeCycle<OAuth2, Void> 
      * Token 缓存
      */
     private final ForestCache<String, TokenCache> cache = new ForestCache<>(1024);
+
+    /**
+     * 防止全局拦截器在同步获取 Token 期间再次重入同一 cacheId 触发死锁/无限递归
+     */
+    private static final ThreadLocal<Set<String>> ACTIVE_TOKEN_CACHE_IDS = new ThreadLocal<>();
+
+    private static final class ResolvedTokenTarget {
+        private final ForestConfiguration configuration;
+        private final ForestRequest<?> tokenRequest;
+        private final String normalizedRootUrl;
+
+        private ResolvedTokenTarget(
+                ForestConfiguration configuration,
+                ForestRequest<?> tokenRequest,
+                String normalizedRootUrl) {
+            this.configuration = configuration;
+            this.tokenRequest = tokenRequest;
+            this.normalizedRootUrl = normalizedRootUrl;
+        }
+    }
 
     @Override
     public void onMethodInitialized(ForestMethod method, OAuth2 annotation) {
@@ -61,24 +83,50 @@ public class OAuth2LifeCycle implements MethodAnnotationLifeCycle<OAuth2, Void> 
     }
 
     /**
+     * 在缓存查找前统一构造/解析 Token 请求目标（复用业务配置与相对路径补齐），
+     * 确保默认 cacheId 中的目标根地址与实际发出的请求 URL 完全一致。
+     */
+    private ResolvedTokenTarget resolveTokenRequestTarget(ForestRequest request) {
+        final ForestConfiguration configuration = request.getConfiguration() != null
+                ? request.getConfiguration()
+                : Forest.config();
+        final String tokenUri = getAttributeAsString(request, "tokenUri");
+        final ForestRequest<?> tokenRequest = configuration.post(tokenUri);
+        final ForestURL tokenUrl = tokenRequest.url();
+        // 当 tokenUri 为相对路径且全局未配置 baseAddress 时，从业务请求补齐 scheme/host/port
+        if (StringUtils.isBlank(tokenUrl.getHost()) && request.url() != null && StringUtils.isNotBlank(request.url().getHost())) {
+            final ForestURL bizUrl = request.url();
+            tokenRequest.address(new ForestAddress(bizUrl.getScheme(), bizUrl.getHost(), bizUrl.getPort()), false);
+        }
+        final String scheme = tokenUrl.getScheme();
+        final String authority = tokenUrl.getAuthority();
+        final String rootUrl = StringUtils.isNotBlank(authority)
+                ? (StringUtils.isNotBlank(scheme) ? scheme + "://" + authority : authority)
+                : "";
+        return new ResolvedTokenTarget(configuration, tokenRequest, rootUrl);
+    }
+
+    /**
      * 获得缓存ID。确保相同的配置能够获取到唯一的ID
      *
      * @param request 当前请求
+     * @param target  已解析的 Token 目标上下文
      * @return 缓存ID
      */
-    private String getCacheId(ForestRequest request) {
+    private String getCacheId(ForestRequest request, ResolvedTokenTarget target) {
         final String cacheId = getAttributeAsString(request, "cacheId");
         if (StringUtils.isNotBlank(cacheId)) {
             return cacheId;
         }
-        // tokenUri/clientId/grantType/scope/username 任何一个变动都可能是不同的帐号权限
+        // tokenUri/目标根地址/clientId/grantType/scope/username 任何一个变动都可能是不同的帐号或环境权限
         final String tokenUri = getAttributeAsString(request, "tokenUri");
         final String clientId = getAttributeAsString(request, "clientId");
         final Object grantType = getAttribute(request, "grantType");
         final String scope = getAttributeAsString(request, "scope");
         final String username = getAttributeAsString(request, "username");
 
-        return tokenUri + ":"
+        return target.normalizedRootUrl + "|"
+                + tokenUri + ":"
                 + clientId + ":"
                 + grantType + ":"
                 + scope + ":"
@@ -92,15 +140,16 @@ public class OAuth2LifeCycle implements MethodAnnotationLifeCycle<OAuth2, Void> 
      * @return Token 信息
      */
     private TokenCache getTokenCache(ForestRequest request) {
-        final String cacheId = getCacheId(request);
+        final ResolvedTokenTarget target = resolveTokenRequestTarget(request);
+        final String cacheId = getCacheId(request, target);
         TokenCache tokenCache = this.cache.get(cacheId);
         if (tokenCache == null) {
-            return obtainTokenCache(request, cacheId, null);
+            return obtainTokenCache(request, target, cacheId, null);
         }
         // 缓存中存在 TokenCache ，需要判断该 TokenCache 是否处于过期状态，假如已经过期则重新请求 Token，否则返回原来的对象
-        tokenCache = obtainTokenCache(request, cacheId, tokenCache);
+        tokenCache = obtainTokenCache(request, target, cacheId, tokenCache);
         // 缓存中存在 TokenCache ，需要判断该 TokenCache 是否处于即将过期状态，假如在即将过期的时间内则刷新 Token，否则返回原来的对象
-        tokenCache = obtainRefreshTokenCache(request, cacheId, tokenCache);
+        tokenCache = obtainRefreshTokenCache(request, target, cacheId, tokenCache);
         return tokenCache;
     }
 
@@ -108,12 +157,13 @@ public class OAuth2LifeCycle implements MethodAnnotationLifeCycle<OAuth2, Void> 
      * 获得 Token 信息，假如 Token 失效将重新请求 Token。处理并发环境下请求Token操作
      *
      * @param request    当前请求
+     * @param target     已解析的 Token 目标上下文
      * @param cacheId    缓存ID
      * @param tokenCache 当前 Token
      * @return Token 信息
      */
     @NotNull
-    private TokenCache obtainTokenCache(ForestRequest request, String cacheId, TokenCache tokenCache) {
+    private TokenCache obtainTokenCache(ForestRequest request, ResolvedTokenTarget target, String cacheId, TokenCache tokenCache) {
         if (tokenCache != null && tokenCache.getExpiresIn() > 0) {
             // Token还未过期，还能继续使用
             return tokenCache;
@@ -125,7 +175,7 @@ public class OAuth2LifeCycle implements MethodAnnotationLifeCycle<OAuth2, Void> 
                 // 可能在并发场景下已经获取过一次Token
                 return tokenCache;
             }
-            tokenCache = requestToken(request);
+            tokenCache = requestToken(request, target, cacheId);
             this.cache.put(cacheId, tokenCache);
             return tokenCache;
         }
@@ -135,12 +185,13 @@ public class OAuth2LifeCycle implements MethodAnnotationLifeCycle<OAuth2, Void> 
      * 获得刷新 Token 信息，假如 Token 即将失效，将刷新 Token 或者重新请求 Token。处理并发环境下刷新Token操作
      *
      * @param request    当前请求
+     * @param target     已解析的 Token 目标上下文
      * @param cacheId    缓存ID
      * @param tokenCache 当前 Token
      * @return Token 信息
      */
     @NotNull
-    private TokenCache obtainRefreshTokenCache(ForestRequest request, String cacheId, @NotNull TokenCache tokenCache) {
+    private TokenCache obtainRefreshTokenCache(ForestRequest request, ResolvedTokenTarget target, String cacheId, @NotNull TokenCache tokenCache) {
         final int refreshAtExpiresBefore = getAttributeAsInteger(request, "refreshAtExpiresBefore");
         if (tokenCache.getExpiresIn() > refreshAtExpiresBefore) {
             // Token还未到刷新Token的时间，还能继续使用
@@ -155,9 +206,9 @@ public class OAuth2LifeCycle implements MethodAnnotationLifeCycle<OAuth2, Void> 
             }
             if (StringUtils.isBlank(tokenCache.getRefreshToken())) {
                 // 不存在刷新Token令牌（未开启 refresh_token），因此不能直接刷新Token，需要重新获取Token
-                tokenCache = requestToken(request);
+                tokenCache = requestToken(request, target, cacheId);
             } else {
-                tokenCache = requestRefreshToken(request, tokenCache);
+                tokenCache = requestRefreshToken(request, target, cacheId, tokenCache);
             }
             this.cache.put(cacheId, tokenCache);
             return tokenCache;
@@ -168,26 +219,30 @@ public class OAuth2LifeCycle implements MethodAnnotationLifeCycle<OAuth2, Void> 
      * 从远程服务器请求 Token
      *
      * @param request 当前请求对象
+     * @param target  已解析的 Token 目标上下文
+     * @param cacheId 缓存ID
      * @return 返回新的 Token 信息
      */
     @NotNull
-    private TokenCache requestToken(ForestRequest request) {
+    private TokenCache requestToken(ForestRequest request, ResolvedTokenTarget target, String cacheId) {
         final String clientId = getAttributeAsString(request, "clientId");
         OAuth2.ClientAuthentication clientAuthentication = getAttribute(request, "clientAuthentication", OAuth2.ClientAuthentication.class);
         Map<String, Object> body = createRequestBody(clientId, request, clientAuthentication, true);
         Map<String, Object> headers = createRequestHeaders(clientId, request, clientAuthentication);
 
-        return executeRequestToken(request, clientId, headers, body);
+        return executeRequestToken(request, target, cacheId, clientId, headers, body);
     }
 
     /**
      * 从远程服务器刷新 Token
      *
      * @param request    当前请求对象
+     * @param target     已解析的 Token 目标上下文
+     * @param cacheId    缓存ID
      * @param tokenCache 缓存的 Token 信息
      * @return 返回新的 Token 信息
      */
-    private TokenCache requestRefreshToken(ForestRequest request, TokenCache tokenCache) {
+    private TokenCache requestRefreshToken(ForestRequest request, ResolvedTokenTarget target, String cacheId, TokenCache tokenCache) {
         final String clientId = getAttributeAsString(request, "clientId");
         OAuth2.ClientAuthentication clientAuthentication = getAttribute(request, "clientAuthentication", OAuth2.ClientAuthentication.class);
         Map<String, Object> body = createRequestBody(clientId, request, clientAuthentication, false);
@@ -196,52 +251,84 @@ public class OAuth2LifeCycle implements MethodAnnotationLifeCycle<OAuth2, Void> 
         body.put("grant_type", "refresh_token");
         body.put("refresh_token", tokenCache.getRefreshToken());
 
-        return executeRequestToken(request, clientId, headers, body);
+        return executeRequestToken(request, target, cacheId, clientId, headers, body);
     }
 
     /**
      * 执行实际的网络请求
      *
      * @param request  当前请求
+     * @param target   已解析的 Token 目标上下文
+     * @param cacheId  缓存ID
      * @param clientId 客户端ID
      * @param headers  请求头
      * @param body     请求内容
      * @return 返回新的 Token 信息
      */
-    private TokenCache executeRequestToken(ForestRequest request, String clientId, Map<String, Object> headers, Map<String, Object> body) {
-        // 加入扩展参数
-        final String[] bodyItems = (String[]) getAttribute(request, "body");
-        body.putAll(kv2map(bodyItems));
-
-        final Map<String, Object> queryItems = kv2map((String[]) getAttribute(request, "query"));
-        final Class<? extends OAuth2DefinitionHandler> handlerClass = getAttribute(request, "OAuth2TokenHandler", Class.class);
-
-        ForestRequest<?> forestRequest = Forest.post(getAttributeAsString(request, "tokenUri"));
-        final Class<? extends ForestInterceptor> tokenInterceptor = getAttribute(request, "tokenInterceptor", Class.class);
-        // 注解参数默认是 ForestInterceptor.class 对象值，所以直接使用这个对象是无效的，因此传入的对象只有不为 ForestInterceptor.class 时才表明是一个有效的配置参数
-        if (ForestInterceptor.class != tokenInterceptor) {
-            forestRequest.addInterceptor(tokenInterceptor);
+    private TokenCache executeRequestToken(
+            ForestRequest request,
+            ResolvedTokenTarget target,
+            String cacheId,
+            String clientId,
+            Map<String, Object> headers,
+            Map<String, Object> body) {
+        Set<String> activeIds = ACTIVE_TOKEN_CACHE_IDS.get();
+        if (activeIds != null && activeIds.contains(cacheId)) {
+            throw new ForestRuntimeException(
+                    "[Forest] Reentrant OAuth2 token request detected for cacheId: " + cacheId);
         }
-        forestRequest.addHeader(headers);
-        forestRequest.addQuery(queryItems);
-        forestRequest.addBody(body);
-
-        ForestResponse<String> response = forestRequest.executeAsResponse();
-        OAuth2Token token;
+        if (activeIds == null) {
+            activeIds = new HashSet<>();
+            ACTIVE_TOKEN_CACHE_IDS.set(activeIds);
+        }
+        activeIds.add(cacheId);
         try {
-            final OAuth2DefinitionHandler handler = handlerClass.newInstance();
-            final ForestConfiguration configuration = request.getConfiguration();
-            final Map map = (Map) configuration
-                    .getConverter(ForestDataType.AUTO)
-                    .convertToJavaObject(response.getContent(), Map.class);
-            token = handler.getOAuth2Token(response, map);
-        } catch (InstantiationException | IllegalAccessException e) {
-            throw new ForestRuntimeException("OAuth2 request OAuth2DefinitionHandler error" + e.getMessage());
+            // 加入扩展参数
+            final String[] bodyItems = (String[]) getAttribute(request, "body");
+            body.putAll(kv2map(bodyItems));
+
+            final Map<String, Object> queryItems = kv2map((String[]) getAttribute(request, "query"));
+            final Class<? extends OAuth2DefinitionHandler> handlerClass = getAttribute(request, "OAuth2TokenHandler", Class.class);
+
+            final ForestConfiguration configuration = target.configuration;
+            final ForestRequest<?> forestRequest = target.tokenRequest;
+            final Boolean inheritProxy = getAttribute(request, "inheritProxy", Boolean.class);
+            if (!Boolean.FALSE.equals(inheritProxy) && request.getProxy() != null) {
+                forestRequest.setProxy(request.getProxy());
+            }
+
+            final Class<? extends ForestInterceptor> tokenInterceptor = getAttribute(request, "tokenInterceptor", Class.class);
+            // 注解参数默认是 ForestInterceptor.class 对象值，所以直接使用这个对象是无效的，因此传入的对象只有不为 ForestInterceptor.class 时才表明是一个有效的配置参数
+            if (ForestInterceptor.class != tokenInterceptor) {
+                forestRequest.addInterceptor(tokenInterceptor);
+            }
+            forestRequest.addHeader(headers);
+            forestRequest.addQuery(queryItems);
+            forestRequest.addBody(body);
+
+            ForestResponse<String> response = forestRequest.executeAsResponse();
+            OAuth2Token token;
+            try {
+                final OAuth2DefinitionHandler handler = configuration.getForestObject(handlerClass);
+                final Map map = (Map) configuration
+                        .getConverter(ForestDataType.AUTO)
+                        .convertToJavaObject(response.getContent(), Map.class);
+                token = handler.getOAuth2Token(response, map);
+            } catch (ForestRuntimeException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                throw new ForestRuntimeException("OAuth2 request OAuth2DefinitionHandler error" + e.getMessage(), e);
+            }
+            if (token == null) {
+                throw new ForestRuntimeException("OAuth2 request OAuth2Token is empty");
+            }
+            return new TokenCache(clientId, token);
+        } finally {
+            activeIds.remove(cacheId);
+            if (activeIds.isEmpty()) {
+                ACTIVE_TOKEN_CACHE_IDS.remove();
+            }
         }
-        if (token == null) {
-            throw new ForestRuntimeException("OAuth2 request OAuth2Token is empty");
-        }
-        return new TokenCache(clientId, token);
     }
 
     /**

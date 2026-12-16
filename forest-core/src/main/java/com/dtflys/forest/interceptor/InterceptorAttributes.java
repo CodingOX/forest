@@ -38,7 +38,11 @@ public class InterceptorAttributes {
                 }
                 value = strArray;
             }
-            attributes.put(name, value);
+            if (value != null) {
+                attributes.put(name, value);
+            } else {
+                attributes.remove(name);
+            }
         }
         return attributes;
     }
@@ -56,7 +60,11 @@ public class InterceptorAttributes {
     }
 
     public void addAttribute(String attributeName, Object attributeValue) {
-        attributes.put(attributeName, attributeValue);
+        if (attributeValue != null) {
+            attributes.put(attributeName, attributeValue);
+        } else {
+            attributes.remove(attributeName);
+        }
     }
 
     public Class getInterceptorClass() {

@@ -182,6 +182,13 @@ public @interface OAuth2 {
     Class<? extends ForestInterceptor> tokenInterceptor() default ForestInterceptor.class;
 
     /**
+     * 获取或刷新 Token 时是否继承业务请求上已配置的正向代理（例如接口/方法级 {@code @HTTPProxy}），默认 {@code true}
+     *
+     * @return {@code true} 表示复用业务请求代理，{@code false} 表示鉴权请求直连不走代理
+     */
+    boolean inheritProxy() default true;
+
+    /**
      * 验证类型
      *
      * @author HouKunLin
