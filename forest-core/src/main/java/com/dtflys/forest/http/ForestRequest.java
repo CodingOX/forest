@@ -3635,6 +3635,43 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
 
 
     /**
+     * 添加原始键值对 Map Body 数据：对 CharSequence 值按常量透传，不做二次模板编译（保留空 Map 走 ObjectRequestBody 的既有分支）
+     *
+     * @param bodyMap 请求体键值对 Map
+     * @param contentType 子项 Content-Type
+     * @return {@link ForestRequest}类实例
+     */
+    public ForestRequest<T> addRawBody(Map bodyMap, String contentType) {
+        if (bodyMap == null) {
+            return this;
+        }
+        if (bodyMap.isEmpty()) {
+            addBody(new ObjectRequestBody(bodyMap));
+            return this;
+        }
+        for (Object key : bodyMap.keySet()) {
+            Object value = bodyMap.get(key);
+            addRawBody(String.valueOf(key), contentType, value);
+        }
+        return this;
+    }
+
+    /**
+     * 添加原始键值对类型 Body 数据：对 CharSequence 值按 ConstantVariable 原样透传，非 CharSequence（如 Lazy/ForestVariable/POJO）沿用 ForestVariable.create
+     *
+     * @param name 字段名
+     * @param contentType 该请求体项的 Content-Type
+     * @param value 字段值
+     * @return {@link ForestRequest}类实例
+     */
+    public ForestRequest<T> addRawBody(String name, String contentType, Object value) {
+        final ForestVariable variable = value instanceof CharSequence
+                ? new ConstantVariable(value.toString())
+                : ForestVariable.create(value);
+        return addBody(new NameValueRequestBody(name, contentType, variable));
+    }
+
+    /**
      * 添加键值对类型Body数据
      *
      * @param name 字段名
@@ -3731,6 +3768,36 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
     public ForestRequest<T> addNameValue(List<RequestNameValue> nameValueList) {
         for (RequestNameValue nameValue : nameValueList) {
             addNameValue(nameValue);
+        }
+        return this;
+    }
+
+    /**
+     * 添加运行时方法参数键值对：Body 中的 CharSequence 值按原始常量写入（防止二次模板编译），Header/Query 沿用原有分发逻辑
+     *
+     * @param nameValue 键值对对象
+     * @return {@link ForestRequest}类实例
+     */
+    public ForestRequest<T> addRawNameValue(RequestNameValue nameValue) {
+        if (nameValue.isInHeader()) {
+            this.addHeader(nameValue.getName(), nameValue.getValue());
+        } else if (nameValue.isInQuery()) {
+            this.addQuery(nameValue.getName(), nameValue.getValue());
+        } else if (nameValue.isInBody()) {
+            this.addRawBody(nameValue.getName(), nameValue.getPartContentType(), nameValue.getValue());
+        }
+        return this;
+    }
+
+    /**
+     * 批量添加运行时方法参数键值对（Body 中字符串值不做二次模板编译）
+     *
+     * @param nameValueList 键值对列表
+     * @return {@link ForestRequest}类实例
+     */
+    public ForestRequest<T> addRawNameValue(List<RequestNameValue> nameValueList) {
+        for (RequestNameValue nameValue : nameValueList) {
+            addRawNameValue(nameValue);
         }
         return this;
     }

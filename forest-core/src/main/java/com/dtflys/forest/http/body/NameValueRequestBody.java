@@ -5,6 +5,7 @@ import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.ForestRequestBody;
 import com.dtflys.forest.http.Lazy;
 import com.dtflys.forest.mapping.MappingParameter;
+import com.dtflys.forest.reflection.ConstantVariable;
 import com.dtflys.forest.reflection.ForestVariable;
 import com.dtflys.forest.utils.ForestDataType;
 import com.dtflys.forest.utils.RequestNameValue;
@@ -70,6 +71,11 @@ public class NameValueRequestBody extends ForestRequestBody implements SupportFo
     public Object getValue() {
         if (value == null) {
             return getDefaultValue();
+        }
+        if (value instanceof ConstantVariable) {
+            // 常量值无需依赖 body/request，直接返回解包后的原始对象（防止未绑定 body 时对外暴露 ConstantVariable）
+            final Object constVal = ((ConstantVariable) value).getValue();
+            return constVal == null ? getDefaultValue() : constVal;
         }
         if (body == null) {
             return value;

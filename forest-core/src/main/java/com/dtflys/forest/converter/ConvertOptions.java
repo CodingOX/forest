@@ -2,6 +2,7 @@ package com.dtflys.forest.converter;
 
 import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.Lazy;
+import com.dtflys.forest.reflection.ConstantVariable;
 import com.dtflys.forest.reflection.ForestVariable;
 
 import java.util.Collection;
@@ -93,17 +94,22 @@ public class ConvertOptions {
 
     public Object getValue(Object value, ForestRequest request) {
         if (value != null) {
+            if (value instanceof ConstantVariable) {
+                // ConstantVariable 不依赖请求上下文，即使 request == null 也应直接解包出原始值
+                return ((ConstantVariable) value).getValue();
+            }
             if (request != null) {
                 if (value instanceof Lazy) {
-                    Object result = null;
-                    if (evaluateLazyValue) {
-                        result = ((Lazy<?>) value).eval(request);
-                    } else {
+                    if (!evaluateLazyValue) {
                         return value;
                     }
+                    Object result = ((Lazy<?>) value).eval(request);
                     if (result != null) {
                         return result;
                     }
+                    // Lazy 求值结果为 null 时应走下方 NullValuePolicy 逻辑，不可退回原始 Lazy Lambda 对象
+                    return NullValuePolicy.WRITE_NULL_STRING.equals(nullValuePolicy) ? "null" :
+                            NullValuePolicy.WRITE_EMPTY_STRING.equals(nullValuePolicy) ? "" : null;
                 } else if (value instanceof ForestVariable) {
                     return ForestVariable.getValue((ForestVariable) value, request);
                 }

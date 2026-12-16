@@ -1240,7 +1240,8 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
                         request.addQuery(ForestQueryParameter.createSimpleQueryParameter(request.getQuery(), obj)
                                 .setDefaultValue(parameter.getDefaultValue()));
                     } else if (MappingParameter.isBody(target)) {
-                        request.addBody(new StringRequestBody(ForestVariable.create(obj.toString()))
+                        // 运行时入参 String 属于业务原始负载，按 ConstantVariable 透传，避免 {} / ${...} / #{...} 触发模板误解析或注入
+                        request.addBody(new StringRequestBody(new ConstantVariable(obj.toString()))
                                 .setDefaultValue(parameter.getDefaultValue()));
                     }
                 } else if (obj instanceof Map) {
@@ -1248,7 +1249,7 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
                     if (MappingParameter.isQuery(target)) {
                         request.addQuery(map, parameter.isUrlEncode(), parameter.getCharset());
                     } else if (MappingParameter.isBody(target)) {
-                        request.addBody(map, parameter.getPartContentType());
+                        request.addRawBody(map, parameter.getPartContentType());
                     } else if (MappingParameter.isHeader(target)) {
                         request.addHeader(map);
                     } else if (MappingParameter.isCookie(target)) {
@@ -1473,7 +1474,7 @@ public class ForestMethod<T> extends AbstractVariableScope<ForestMethod<T>> impl
                 request.addBody(dataTemplate);
             }
         }
-        request.addNameValue(nameValueList);
+        request.addRawNameValue(nameValueList);
 
 
         if (onSuccessParameter != null) {
