@@ -5,8 +5,10 @@ import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.BeanFactoryAware;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.boot.autoconfigure.AutoConfigurationPackages;
+import org.springframework.context.EnvironmentAware;
 import org.springframework.context.annotation.ImportBeanDefinitionRegistrar;
 import org.springframework.core.annotation.AnnotationAttributes;
+import org.springframework.core.env.Environment;
 import org.springframework.core.type.AnnotationMetadata;
 import org.springframework.util.ClassUtils;
 import org.springframework.util.StringUtils;
@@ -23,7 +25,7 @@ import java.util.WeakHashMap;
  * @author guihuo   (E-mail:1620657419@qq.com)
  * @since 2018-09-25 11:59
  */
-public class ForestScannerRegister implements BeanFactoryAware, ImportBeanDefinitionRegistrar {
+public class ForestScannerRegister implements BeanFactoryAware, EnvironmentAware, ImportBeanDefinitionRegistrar {
 
     /**
      * 按 BeanDefinitionRegistry 隔离每个 Spring 上下文的扫描配置，既消除多上下文串扰，
@@ -57,9 +59,18 @@ public class ForestScannerRegister implements BeanFactoryAware, ImportBeanDefini
 
     private BeanFactory beanFactory;
 
+    private Environment environment;
+
+    @Override
+    public void setEnvironment(Environment environment) {
+        this.environment = environment;
+    }
 
     @Override
     public void registerBeanDefinitions(AnnotationMetadata importingClassMetadata, BeanDefinitionRegistry registry) {
+        if (environment != null && !environment.getProperty("forest.enabled", Boolean.class, true)) {
+            return;
+        }
         final ScanMetadata metadata;
         synchronized (REGISTRY_SCANS) {
             metadata = REGISTRY_SCANS.computeIfAbsent(registry, key -> new ScanMetadata());

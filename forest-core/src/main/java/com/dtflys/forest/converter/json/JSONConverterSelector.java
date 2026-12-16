@@ -24,7 +24,12 @@
 
 package com.dtflys.forest.converter.json;
 
+import com.dtflys.forest.logging.ForestLogger;
+
 import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * JSON转换器选择策略
@@ -34,6 +39,10 @@ import java.io.Serializable;
  * @since 2017-05-08 22:21
  */
 public class JSONConverterSelector implements Serializable {
+
+    private static final ForestLogger log = ForestLogger.getLogger(JSONConverterSelector.class);
+
+    private static final AtomicBoolean MULTI_IMPL_WARNED = new AtomicBoolean(false);
 
     private static JSONConverterSelector instance;
 
@@ -123,5 +132,82 @@ public class JSONConverterSelector implements Serializable {
         } catch (Throwable e) {
         }
         return cachedJsonConverter;
+    }
+
+    /**
+     * 探测当前类路径上所有可用的 JSON 实现名称（按默认选择优先级排序）
+     *
+     * @return 可用 JSON 实现名称列表
+     */
+    public List<String> detectAvailableConverterNames() {
+        final List<String> available = new ArrayList<>(4);
+        try {
+            checkFastJSON2Class();
+            available.add("Fastjson2");
+        } catch (Throwable ignored) {
+        }
+        try {
+            checkFastJSONClass();
+            available.add("Fastjson");
+        } catch (Throwable ignored) {
+        }
+        try {
+            checkJacsonClass();
+            available.add("Jackson");
+        } catch (Throwable ignored) {
+        }
+        try {
+            checkGsonClass();
+            available.add("Gson");
+        } catch (Throwable ignored) {
+        }
+        return available;
+    }
+
+    /**
+     * 当默认自动选择生效且类路径存在多个可用 JSON 实现时，输出一次性 WARN 提示；
+     * 若仅存在单个实现或此前已告警则不重复输出。
+     *
+     * @param activeConverter 当前实际生效的默认 JSON 转换器
+     */
+    public void warnIfMultipleAvailable(final ForestJsonConverter activeConverter) {
+        if (activeConverter == null || MULTI_IMPL_WARNED.get()) {
+            return;
+        }
+        final List<String> available = detectAvailableConverterNames();
+        if (available.size() < 2) {
+            return;
+        }
+        if (MULTI_IMPL_WARNED.compareAndSet(false, true)) {
+            final String activeName = resolveConverterDisplayName(activeConverter);
+            log.warn("[Forest] Detected multiple JSON libraries on classpath: " + available
+                    + ", using default JSON converter '" + activeName
+                    + "' (priority: Fastjson2 > Fastjson > Jackson > Gson). "
+                    + "To specify explicitly, configure 'forest.converters.json.type', "
+                    + "register a ForestJsonConverter bean, or call configuration.setJsonConverter(...).");
+        }
+    }
+
+    private static String resolveConverterDisplayName(final ForestJsonConverter converter) {
+        if (converter instanceof ForestFastjson2Converter) {
+            return "Fastjson2 (" + converter.getClass().getSimpleName() + ")";
+        }
+        if (converter instanceof ForestFastjsonConverter) {
+            return "Fastjson (" + converter.getClass().getSimpleName() + ")";
+        }
+        if (converter instanceof ForestJacksonConverter) {
+            return "Jackson (" + converter.getClass().getSimpleName() + ")";
+        }
+        if (converter instanceof ForestGsonConverter) {
+            return "Gson (" + converter.getClass().getSimpleName() + ")";
+        }
+        return converter.getClass().getName();
+    }
+
+    /**
+     * 仅供单元测试重置多实现一次性告警去重标记
+     */
+    static void resetMultiImplWarnedForTest() {
+        MULTI_IMPL_WARNED.set(false);
     }
 }

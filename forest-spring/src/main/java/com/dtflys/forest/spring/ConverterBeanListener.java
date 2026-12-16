@@ -100,6 +100,13 @@ public class ConverterBeanListener implements
     }
 
     /**
+     * 判断转换器绑定是否已全部完成（无挂起中的延迟绑定项）
+     */
+    public boolean isCompleted() {
+        return this.state == InitState.COMPLETED;
+    }
+
+    /**
      * 供 {@link ForestConfiguration#setConverterInitializer(Runnable)} 按需触发的无参入口
      */
     public void ensureConvertersBound() {

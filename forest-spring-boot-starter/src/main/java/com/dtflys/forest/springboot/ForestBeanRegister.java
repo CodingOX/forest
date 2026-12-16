@@ -11,6 +11,7 @@ import com.dtflys.forest.reflection.SpringForestObjectFactory;
 import com.dtflys.forest.scanner.ClassPathClientScanner;
 import com.dtflys.forest.schema.ForestConfigurationBeanDefinitionParser;
 import com.dtflys.forest.spring.ConverterBeanListener;
+import com.dtflys.forest.spring.ForestConfigurationCustomizerBeanListener;
 import com.dtflys.forest.spring.ForestLogHandlerBeanListener;
 import com.dtflys.forest.springboot.annotation.ForestScannerRegister;
 import com.dtflys.forest.springboot.properties.ForestConfigurationProperties;
@@ -180,7 +181,28 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRe
             listener.setConfiguredConverterResolver((ctx, cfg) -> resolveConfiguredConverters(ctx, cfg, convertProperties));
         }
         configuration.setConverterInitializer(listener::ensureConvertersBound);
+
+        final ForestConfigurationCustomizerBeanListener customizerListener =
+                registerConfigurationCustomizerBeanListener(id, configuration, listener, logHandlerListener);
+        configuration.setConfigurationCustomizerInitializer(customizerListener::ensureCustomizersApplied);
         return configuration;
+    }
+
+    public ForestConfigurationCustomizerBeanListener registerConfigurationCustomizerBeanListener(
+            String configId,
+            ForestConfiguration forestConfiguration,
+            ConverterBeanListener converterBeanListener,
+            ForestLogHandlerBeanListener logHandlerBeanListener) {
+        BeanDefinitionBuilder beanDefinitionBuilder = BeanDefinitionBuilder.genericBeanDefinition(ForestConfigurationCustomizerBeanListener.class);
+        beanDefinitionBuilder.setRole(BeanDefinition.ROLE_INFRASTRUCTURE);
+        BeanDefinition beanDefinition = beanDefinitionBuilder.getRawBeanDefinition();
+        beanDefinition.getPropertyValues().addPropertyValue("forestConfiguration", forestConfiguration);
+        beanDefinition.getPropertyValues().addPropertyValue("converterBeanListener", converterBeanListener);
+        beanDefinition.getPropertyValues().addPropertyValue("logHandlerBeanListener", logHandlerBeanListener);
+        BeanDefinitionRegistry beanFactory = (BeanDefinitionRegistry) applicationContext.getBeanFactory();
+        String beanName = configId + ".forestConfigurationCustomizerBeanListener";
+        beanFactory.registerBeanDefinition(beanName, beanDefinition);
+        return applicationContext.getBean(beanName, ForestConfigurationCustomizerBeanListener.class);
     }
 
     public ForestLogHandlerBeanListener registerLogHandlerBeanListener(
@@ -428,6 +450,9 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRe
         // this check is needed in Spring 3.1
         if (resourceLoader != null) {
             scanner.setResourceLoader(resourceLoader);
+        }
+        if (!forestConfigurationProperties.isScanEnabled()) {
+            return scanner;
         }
 //        scanner.registerFilters();
         if (basePackages == null || basePackages.size() == 0) {

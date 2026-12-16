@@ -28,6 +28,16 @@ import java.util.concurrent.RejectedExecutionHandler;
 public class ForestConfigurationProperties {
 
     /**
+     * Enable Forest auto configuration
+     */
+    private boolean enabled = true;
+
+    /**
+     * Enable Forest client interface scanning
+     */
+    private boolean scanEnabled = true;
+
+    /**
      * Spring bean id of forest configuration
      */
     private String beanId;
@@ -228,7 +238,6 @@ public class ForestConfigurationProperties {
 
     private Map<String, Class> filters = new HashMap<>();
 
-/*
     public boolean isEnabled() {
         return enabled;
     }
@@ -236,7 +245,14 @@ public class ForestConfigurationProperties {
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
     }
-*/
+
+    public boolean isScanEnabled() {
+        return scanEnabled;
+    }
+
+    public void setScanEnabled(boolean scanEnabled) {
+        this.scanEnabled = scanEnabled;
+    }
 
     public String getBeanId() {
         return beanId;

@@ -344,6 +344,16 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
     private transient volatile Runnable converterInitializer;
 
     /**
+     * 可选的延迟配置定制回调（供 Spring/Boot 容器在首次创建代理或请求前执行 ForestConfigurationCustomizer）
+     */
+    private transient volatile Runnable configurationCustomizerInitializer;
+
+    /**
+     * 框架初始化阶段由 JSONConverterSelector 自动选中的默认 JSON 转换器引用（任一显式覆写会清除此标记）
+     */
+    private transient volatile ForestJsonConverter autoSelectedJsonConverter;
+
+    /**
      * 兼容历史 HashMap 空键/空值语义的并发安全转换器表：
      * - get(null) / containsKey(null) / remove(null) 安全返回 null / false，不抛 NPE；
      * - put(key, null) 转为 remove(key)，避免无 JSON 实现时 setJsonConverter(null) 在初始化阶段 NPE。
@@ -906,7 +916,11 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @param configuration 全局配置对象
      */
     private static void setupJSONConverter(ForestConfiguration configuration) {
-        configuration.setJsonConverter(configuration.jsonConverterSelector.select());
+        final ForestJsonConverter selected = configuration.jsonConverterSelector != null
+                ? configuration.jsonConverterSelector.select()
+                : null;
+        configuration.putConverterDirect(ForestDataType.JSON, selected);
+        configuration.autoSelectedJsonConverter = selected;
     }
 
     /**
@@ -1806,6 +1820,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setJsonConverter(ForestJsonConverter converter) {
+        this.autoSelectedJsonConverter = null;
         putConverterDirect(ForestDataType.JSON, converter);
         return this;
     }
@@ -1820,6 +1835,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (jsonConverter == null) {
             throw new ForestRuntimeException("JSON converter cannot be found. Please check your classpath if there is the JSON framework, eg. Jackson (>= 2.9.10), Gson or Fastjson (>= 1.2.48), in the dependencies of your project.");
         }
+        checkDefaultJsonConverterMultiImplWarning();
         return jsonConverter;
     }
 
@@ -1897,6 +1913,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 动态代理工厂
      */
     public <T> ProxyFactory<T> getProxyFactory(Class<T> clazz) {
+        ensureConfigurationCustomized();
         return (ProxyFactory<T>) CLIENT_PROXY_FACTORY_CACHE
                 .computeIfAbsent(clazz, cls -> new ProxyFactory<T>(this, (Class<T>) cls));
     }
@@ -2286,7 +2303,57 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (converter == null) {
             throw new ForestRuntimeException("Can not found converter for type " + dataType.getName());
         }
+        if (dataType == ForestDataType.JSON) {
+            checkDefaultJsonConverterMultiImplWarning();
+        }
         return converter;
+    }
+
+    /**
+     * 若尚未完成显式转换器绑定与配置定制，则不告警；当全部容器初始化完成且仍实际使用框架自动探测的默认 JSON 转换器时，
+     * 检查类路径是否存在多 JSON 库共存并输出一次性 WARN。
+     */
+    public void checkDefaultJsonConverterMultiImplWarning() {
+        final ForestJsonConverter selected = this.autoSelectedJsonConverter;
+        if (selected == null
+                || this.converterInitializer != null
+                || this.configurationCustomizerInitializer != null) {
+            return;
+        }
+        final ForestConverter active = getConverterMapDirect().get(ForestDataType.JSON);
+        this.autoSelectedJsonConverter = null;
+        if (active == selected && this.jsonConverterSelector != null) {
+            this.jsonConverterSelector.warnIfMultipleAvailable(selected);
+        }
+    }
+
+    /**
+     * 获取配置定制延迟回调
+     */
+    public Runnable getConfigurationCustomizerInitializer() {
+        return configurationCustomizerInitializer;
+    }
+
+    /**
+     * 设置配置定制延迟回调（传入 {@code null} 可解除引用防容器泄漏）
+     */
+    public ForestConfiguration setConfigurationCustomizerInitializer(Runnable configurationCustomizerInitializer) {
+        this.configurationCustomizerInitializer = configurationCustomizerInitializer;
+        return this;
+    }
+
+    private void ensureConfigurationCustomized() {
+        final Runnable initializer = this.configurationCustomizerInitializer;
+        if (initializer != null) {
+            initializer.run();
+        }
+    }
+
+    /**
+     * 获取延迟转换器初始化回调
+     */
+    public Runnable getConverterInitializer() {
+        return converterInitializer;
     }
 
     /**
@@ -2313,6 +2380,9 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * 直接写入单个转换器（不触发懒初始化回调），仅供容器注册/内部初始化使用
      */
     public ForestConfiguration putConverterDirect(ForestDataType dataType, ForestConverter converter) {
+        if (dataType == ForestDataType.JSON) {
+            this.autoSelectedJsonConverter = null;
+        }
         getConverterMapDirect().put(dataType, converter);
         return this;
     }
@@ -2337,6 +2407,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setConverterMap(Map<ForestDataType, ForestConverter> converterMap) {
+        this.autoSelectedJsonConverter = null;
         if (converterMap == null) {
             this.converterMap = new NullSafeConverterMap();
         } else if (converterMap instanceof NullSafeConverterMap) {
@@ -2358,6 +2429,9 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
     public ForestConfiguration setToMergeConverterMap(Map<ForestDataType, ForestConverter> converterMap) {
         if (converterMap == null) {
             return this;
+        }
+        if (converterMap.containsKey(ForestDataType.JSON)) {
+            this.autoSelectedJsonConverter = null;
         }
         final Map<ForestDataType, ForestConverter> target = getConverterMapDirect();
         for (Map.Entry<ForestDataType, ForestConverter> entry : converterMap.entrySet()) {
@@ -2507,6 +2581,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
 
 
     private <R> ForestRequest<R> createRequest(Class<R> clazz) {
+        ensureConfigurationCustomized();
         final ForestRequest<R> request = new ForestRequest<>(this);
         request.setBackend(getBackend());
         // 不再提前将全局 timeout/connectTimeout/readTimeout 复制进请求自身字段，确保编程式 request.setTimeout(...) 优先级不被全局专项超时遮蔽

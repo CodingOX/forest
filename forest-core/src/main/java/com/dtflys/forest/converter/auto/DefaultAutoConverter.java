@@ -34,6 +34,9 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
 
     private <T> T tryConvert(final Object source, final Type targetType, final ForestDataType dataType) {
         ForestConverter converter = configuration.getConverterMap().get(dataType);
+        if (dataType == ForestDataType.JSON) {
+            configuration.checkDefaultJsonConverterMultiImplWarning();
+        }
         return (T) converter.convertToJavaObject(source, targetType);
     }
 
@@ -108,6 +111,9 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
                         && ((trimmedStr.charAt(0) == '{' && trimmedStr.endsWith("}"))
                         || (trimmedStr.charAt(0) == '[' && trimmedStr.endsWith("]")))) {
                     final ForestConverter jsonConverter = configuration.getConverterMap().get(ForestDataType.JSON);
+                    if (jsonConverter != null) {
+                        configuration.checkDefaultJsonConverterMultiImplWarning();
+                    }
                     if (jsonConverter != null
                             && (!(jsonConverter instanceof ForestJsonConverter)
                             || ((ForestJsonConverter) jsonConverter).isStrictValidJson(trimmedStr))) {
