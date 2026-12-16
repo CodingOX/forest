@@ -57,9 +57,9 @@
 | `#I6UATG`, `#I8ZJX8` | XML/Text 编码器丢弃或破坏 `BinaryRequestBody`（`byte[]`）与 Fastjson 1 序列化 Java `record` 为 `{}` | [#32](https://github.com/CodingOX/forest/issues/32) | `bug` / 已解决（`866dbd74`, `13350f3b`） |
 | `#IA5M81`, `#I908TD`, `#IKATR5` | URL 模板 query 末尾 `&` 被 `split("&")` 吞并、`@Address` 端口覆盖/重置失效、`@JSONBody String` 误按模板解析异常 | [#33](https://github.com/CodingOX/forest/issues/33) | `bug` / 已解决（`ed616734`, `866dbd74`） |
 | `#IARBQ5`, `#I8RQ9B`, `#I8743A` | `ConverterBeanListener` 注册过晚、`ForestBeanRegister.registerConverter` 漏 `break` 覆盖 Spring `ObjectMapper` 与 `ForestJacksonConverter` 未自动注册 JSR310 | [#34](https://github.com/CodingOX/forest/issues/34) | `bug` / 已解决（`13350f3b`） |
-| `#IB86H1`, `#IASFG0`, `#IBDR6F` | 自定义 `ForestLogHandler` 在 Spring/Solon/`@LogHandler` 绕过 DI、`DefaultFormConvertor` 子类无参构造缺失导致 `InstantiationException` | [#35](https://github.com/CodingOX/forest/issues/35) | `bug` / 待处理 |
-| `#ID76U8`, `#I673RM` | 为 `Interceptor` / 生命周期新增向后兼容默认方法 `getOrder()` 并支持稳定排序 | [#36](https://github.com/CodingOX/forest/issues/36) | `enhancement` / 待处理 |
-| `#I57HTQ`, `#I8QP56` | `@HTTPProxy` 新增 `enabled` 动态条件开关，以及 `@OAuth2` 复用业务 `ForestConfiguration` 与代理 | [#37](https://github.com/CodingOX/forest/issues/37) | `enhancement` / 待处理 |
+| `#IB86H1`, `#IASFG0`, `#IBDR6F` | 自定义 `ForestLogHandler` 在 Spring/Solon/`@LogHandler` 绕过 DI、`DefaultFormConvertor` 子类无参构造缺失导致 `InstantiationException` | [#35](https://github.com/CodingOX/forest/issues/35) | `bug` / 已解决（`bde16602`） |
+| `#ID76U8`, `#I673RM` | 为 `Interceptor` / 生命周期新增向后兼容默认方法 `getOrder()` 并支持稳定排序 | [#36](https://github.com/CodingOX/forest/issues/36) | `enhancement` / 已解决（`f197acd3`） |
+| `#I57HTQ`, `#I8QP56` | `@HTTPProxy` 新增 `enabled` 动态条件开关，以及 `@OAuth2` 复用业务 `ForestConfiguration` 与代理 | [#37](https://github.com/CodingOX/forest/issues/37) | `enhancement` / 已解决（`024b72d8`） |
 | `#ID2QAI`, `#I7XA84`, `#ICYE4I` | Spring Boot `forest.enabled` 开关、`ForestConfigurationCustomizer` 扩展点与 `JSONConverterSelector` 多实现冲突 `WARN` 提示 | [#38](https://github.com/CodingOX/forest/issues/38) | `enhancement` / 待处理 |
 | `#ICVRS2` | 扩展 `ForestCookieStorage` 默认重载传入 `ForestRequest`，支持多用户/多租户 Cookie 隔离 | [#39](https://github.com/CodingOX/forest/issues/39) | `enhancement` / 待处理 |
 
