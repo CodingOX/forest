@@ -332,7 +332,7 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
     public void handleLoadCookie(final ForestRequest request, final ForestCookies cookies) {
         final ForestConfiguration configuration = request.getConfiguration();
         if (request.isAutoCookieSaveAndLoadEnabled()) {
-            configuration.getCookieStorage().load(request.url(), cookies);
+            configuration.getCookieStorage().load(request, request.url(), cookies);
         }
         request.getInterceptorChain().onLoadCookie(request, cookies);
         final OnLoadCookie onLoadCookie = request.getOnLoadCookie();
@@ -351,7 +351,7 @@ public class MethodLifeCycleHandler<T> implements LifeCycleHandler {
         }
         final ForestConfiguration configuration = request.getConfiguration();
         if (request.isAutoCookieSaveAndLoadEnabled()) {
-            configuration.getCookieStorage().save(cookies);
+            configuration.getCookieStorage().save(request, cookies);
         }
     }
 
