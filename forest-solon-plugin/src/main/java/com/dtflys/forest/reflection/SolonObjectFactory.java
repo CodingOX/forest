@@ -22,6 +22,16 @@ public class SolonObjectFactory extends DefaultObjectFactory{
      * @param <T> Forest对象接口类泛型
      * @return Forest对象实例
      */
+    /**
+     * 仅从 Solon 容器查找已注册的 Bean（容器内不存在时返回 null，不新建裸实例）
+     */
+    public <T> T getBeanIfPresent(Class<T> clazz) {
+        if (context == null || clazz == null) {
+            return null;
+        }
+        return context.getBean(clazz);
+    }
+
     @Override
     public <T> T getObject(Class<T> clazz) {
         T bean = getObjectFromCache(clazz);

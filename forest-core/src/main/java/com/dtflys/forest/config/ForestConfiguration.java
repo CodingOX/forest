@@ -319,9 +319,74 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
     private List<Class<? extends Interceptor>> interceptors;
 
     /**
-     * 全局数据转换器表
+     * 全局数据转换器表（支持空键查询与空值移除的并发安全 Map）
      */
-    private Map<ForestDataType, ForestConverter> converterMap;
+    private volatile Map<ForestDataType, ForestConverter> converterMap = new NullSafeConverterMap();
+
+    /**
+     * 可选的延迟转换器初始化回调（供 Spring/Boot 容器在 @PostConstruct 等早期调用前按需绑定转换器）
+     */
+    private transient volatile Runnable converterInitializer;
+
+    /**
+     * 兼容历史 HashMap 空键/空值语义的并发安全转换器表：
+     * - get(null) / containsKey(null) / remove(null) 安全返回 null / false，不抛 NPE；
+     * - put(key, null) 转为 remove(key)，避免无 JSON 实现时 setJsonConverter(null) 在初始化阶段 NPE。
+     */
+    private static final class NullSafeConverterMap extends ConcurrentHashMap<ForestDataType, ForestConverter> {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public ForestConverter get(Object key) {
+            return key == null ? null : super.get(key);
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return key != null && super.containsKey(key);
+        }
+
+        @Override
+        public boolean containsValue(Object value) {
+            return value != null && super.containsValue(value);
+        }
+
+        @Override
+        public ForestConverter getOrDefault(Object key, ForestConverter defaultValue) {
+            return key == null ? defaultValue : super.getOrDefault(key, defaultValue);
+        }
+
+        @Override
+        public ForestConverter put(ForestDataType key, ForestConverter value) {
+            if (key == null) {
+                return null;
+            }
+            if (value == null) {
+                return super.remove(key);
+            }
+            return super.put(key, value);
+        }
+
+        @Override
+        public ForestConverter remove(Object key) {
+            return key == null ? null : super.remove(key);
+        }
+
+        @Override
+        public boolean remove(Object key, Object value) {
+            return key != null && value != null && super.remove(key, value);
+        }
+
+        @Override
+        public void putAll(Map<? extends ForestDataType, ? extends ForestConverter> m) {
+            if (m == null) {
+                return;
+            }
+            for (Map.Entry<? extends ForestDataType, ? extends ForestConverter> entry : m.entrySet()) {
+                put(entry.getKey(), entry.getValue());
+            }
+        }
+    }
 
     /**
      * 全局JSON数据转换器选择器
@@ -1634,7 +1699,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setJsonConverter(ForestJsonConverter converter) {
-        getConverterMap().put(ForestDataType.JSON, converter);
+        putConverterDirect(ForestDataType.JSON, converter);
         return this;
     }
 
@@ -1658,7 +1723,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setXmlConverter(ForestXmlConverter converter) {
-        getConverterMap().put(ForestDataType.XML, converter);
+        putConverterDirect(ForestDataType.XML, converter);
         return this;
     }
 
@@ -1678,7 +1743,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setProtobufConverter(ForestProtobufConverter converter) {
-        getConverterMap().put(ForestDataType.PROTOBUF, converter);
+        putConverterDirect(ForestDataType.PROTOBUF, converter);
         return this;
     }
 
@@ -1703,7 +1768,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     private ForestConfiguration setTextConverter(ForestConverter converter) {
-        getConverterMap().put(ForestDataType.TEXT, converter);
+        putConverterDirect(ForestDataType.TEXT, converter);
         return this;
     }
 
@@ -2118,15 +2183,44 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
     }
 
     /**
-     * 获取全局数据转换器表
+     * 设置延迟转换器初始化回调（如 Spring/Boot 容器按需绑定回调），传 {@code null} 可解除引用防容器泄漏
+     */
+    public ForestConfiguration setConverterInitializer(Runnable converterInitializer) {
+        this.converterInitializer = converterInitializer;
+        return this;
+    }
+
+    /**
+     * 直接获取底层转换器表（不触发懒初始化回调），仅供内部注册阶段使用
+     */
+    public Map<ForestDataType, ForestConverter> getConverterMapDirect() {
+        Map<ForestDataType, ForestConverter> map = this.converterMap;
+        if (map == null) {
+            map = new NullSafeConverterMap();
+            this.converterMap = map;
+        }
+        return map;
+    }
+
+    /**
+     * 直接写入单个转换器（不触发懒初始化回调），仅供容器注册/内部初始化使用
+     */
+    public ForestConfiguration putConverterDirect(ForestDataType dataType, ForestConverter converter) {
+        getConverterMapDirect().put(dataType, converter);
+        return this;
+    }
+
+    /**
+     * 获取全局数据转换器表（若挂有容器延迟初始化回调，先确保完成当前可用转换器绑定）
      *
      * @return 数据转换器表
      */
     public Map<ForestDataType, ForestConverter> getConverterMap() {
-        if (converterMap == null) {
-            converterMap = new HashMap<>();
+        final Runnable initializer = this.converterInitializer;
+        if (initializer != null) {
+            initializer.run();
         }
-        return converterMap;
+        return getConverterMapDirect();
     }
 
     /**
@@ -2136,7 +2230,15 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setConverterMap(Map<ForestDataType, ForestConverter> converterMap) {
-        this.converterMap = converterMap;
+        if (converterMap == null) {
+            this.converterMap = new NullSafeConverterMap();
+        } else if (converterMap instanceof NullSafeConverterMap) {
+            this.converterMap = converterMap;
+        } else {
+            final NullSafeConverterMap wrapped = new NullSafeConverterMap();
+            wrapped.putAll(converterMap);
+            this.converterMap = wrapped;
+        }
         return this;
     }
 
@@ -2150,10 +2252,11 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (converterMap == null) {
             return this;
         }
+        final Map<ForestDataType, ForestConverter> target = getConverterMapDirect();
         for (Map.Entry<ForestDataType, ForestConverter> entry : converterMap.entrySet()) {
             ForestDataType dataType = entry.getKey();
             ForestConverter converter = entry.getValue();
-            this.converterMap.put(dataType, converter);
+            target.put(dataType, converter);
         }
         return this;
     }

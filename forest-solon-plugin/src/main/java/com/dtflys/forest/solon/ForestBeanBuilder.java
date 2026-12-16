@@ -145,6 +145,8 @@ public class ForestBeanBuilder {
             ForestConverter converter = null;
             try {
                 Constructor<?>[] constructors = type.getConstructors();
+                // 按参数个数降序排列：优先尝试多参容器注入构造，缺失依赖时跳过回退 0 参构造，构造成功后立即 break 防止被覆盖
+                Arrays.sort(constructors, (c1, c2) -> Integer.compare(c2.getParameterCount(), c1.getParameterCount()));
                 for (Constructor<?> constructor : constructors) {
                     Parameter[] params = constructor.getParameters();
                     if (params.length == 0) {
@@ -152,17 +154,35 @@ public class ForestBeanBuilder {
                         break;
                     } else {
                         Object[] args = new Object[params.length];
-                        Class[] pTypes = constructor.getParameterTypes();
+                        Class<?>[] pTypes = constructor.getParameterTypes();
+                        boolean allResolved = true;
                         for (int i = 0; i < params.length; i++) {
-                            Class pType = pTypes[i];
+                            Class<?> pType = pTypes[i];
                             if (ForestConfiguration.class.isAssignableFrom(pType)) {
                                 args[i] = configuration;
                             } else if (DefaultAutoConverter.class.isAssignableFrom(pType)) {
-                                args[i] = configuration.getConverter(ForestDataType.AUTO);
+                                args[i] = configuration.getConverterMapDirect().get(ForestDataType.AUTO);
+                                if (args[i] == null) {
+                                    allResolved = false;
+                                    break;
+                                }
+                            } else {
+                                Object bean = forestObjectFactory != null ? forestObjectFactory.getBeanIfPresent(pType) : null;
+                                if (bean == null) {
+                                    allResolved = false;
+                                    break;
+                                }
+                                args[i] = bean;
                             }
                         }
-                        converter = (ForestConverter) constructor.newInstance(args);
+                        if (allResolved) {
+                            converter = (ForestConverter) constructor.newInstance(args);
+                            break;
+                        }
                     }
+                }
+                if (converter == null) {
+                    throw new ForestRuntimeException("[Forest] Convert type '" + type.getName() + "' cannot be initialized: no suitable constructor found!");
                 }
 
                 Map<String, Object> parameters = converterItemProperties.getParameters();

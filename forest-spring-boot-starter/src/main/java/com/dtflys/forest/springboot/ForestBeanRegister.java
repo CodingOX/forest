@@ -18,6 +18,7 @@ import com.dtflys.forest.springboot.properties.ForestConverterItemProperties;
 import com.dtflys.forest.springboot.properties.ForestSSLKeyStoreProperties;
 import com.dtflys.forest.utils.ForestDataType;
 import com.dtflys.forest.utils.StringUtils;
+import org.springframework.beans.factory.BeanCurrentlyInCreationException;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.support.BeanDefinitionBuilder;
@@ -27,6 +28,7 @@ import org.springframework.beans.factory.support.ManagedMap;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.cglib.core.ReflectUtils;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.ResourceLoaderAware;
 import org.springframework.core.io.ResourceLoader;
@@ -37,6 +39,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -172,15 +175,14 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRe
             configuration.registerFilter(filterName, filterClass);
         }
 
-        ForestConvertProperties convertProperties = forestConfigurationProperties.getConverters();
+        // 将 YAML 声明式转换器解析延后至 ConverterBeanListener（SmartInitializingSingleton + 首次访问懒回调），
+        // 避免在 postProcessBeanDefinitionRegistry 阶段 Spring ObjectMapper/BeanPostProcessor 尚未就绪时过早实例化或缓存裸 ObjectMapper
+        final ConverterBeanListener listener = registerConverterBeanListener(configuration);
+        final ForestConvertProperties convertProperties = forestConfigurationProperties.getConverters();
         if (convertProperties != null) {
-            registerConverter(configuration, ForestDataType.TEXT, convertProperties.getText());
-            registerConverter(configuration, ForestDataType.JSON, convertProperties.getJson());
-            registerConverter(configuration, ForestDataType.XML, convertProperties.getXml());
-            registerConverter(configuration, ForestDataType.BINARY, convertProperties.getBinary());
-            registerConverter(configuration, ForestDataType.PROTOBUF, convertProperties.getProtobuf());
+            listener.setConfiguredConverterResolver((ctx, cfg) -> resolveConfiguredConverters(ctx, cfg, convertProperties));
         }
-        registerConverterBeanListener(configuration);
+        configuration.setConverterInitializer(listener::ensureConvertersBound);
         return configuration;
     }
 
@@ -194,57 +196,168 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRe
         return applicationContext.getBean("forestConverterBeanListener", ConverterBeanListener.class);
     }
 
+    private ConverterBeanListener.ConfiguredResolveResult resolveConfiguredConverters(
+            ApplicationContext context,
+            ForestConfiguration configuration,
+            ForestConvertProperties convertProperties) {
+        final Map<ForestDataType, ForestConverter> resolved = new LinkedHashMap<>();
+        final boolean[] incomplete = new boolean[]{false};
+        resolveConverterItem(context, configuration, ForestDataType.TEXT, convertProperties.getText(), resolved, incomplete);
+        resolveConverterItem(context, configuration, ForestDataType.JSON, convertProperties.getJson(), resolved, incomplete);
+        resolveConverterItem(context, configuration, ForestDataType.XML, convertProperties.getXml(), resolved, incomplete);
+        resolveConverterItem(context, configuration, ForestDataType.BINARY, convertProperties.getBinary(), resolved, incomplete);
+        resolveConverterItem(context, configuration, ForestDataType.PROTOBUF, convertProperties.getProtobuf(), resolved, incomplete);
+        return new ConverterBeanListener.ConfiguredResolveResult(resolved, incomplete[0]);
+    }
 
-    private void registerConverter(ForestConfiguration configuration, ForestDataType dataType, ForestConverterItemProperties converterItemProperties) {
+    private void resolveConverterItem(
+            ApplicationContext context,
+            ForestConfiguration configuration,
+            ForestDataType dataType,
+            ForestConverterItemProperties converterItemProperties,
+            Map<ForestDataType, ForestConverter> resolved,
+            boolean[] incomplete) {
         if (converterItemProperties == null) {
             return;
         }
-        Class type = converterItemProperties.getType();
-        if (type != null) {
-            ForestConverter converter = null;
-            try {
-                Constructor<?>[] constructors = type.getConstructors();
-                List<Constructor<?>> sortedConstructs = Arrays.stream(constructors)
-                        .sorted((cons1, cons2) -> cons1.getParameterCount() < cons2.getParameterCount() ? 1 : -1)
-                        .collect(Collectors.toList());
+        Class<?> type = converterItemProperties.getType();
+        if (type == null) {
+            return;
+        }
+        final ForestConverter converter = instantiateConverter(context, configuration, type, converterItemProperties.getParameters(), incomplete);
+        if (converter != null) {
+            resolved.put(dataType, converter);
+        }
+    }
 
-                for (Constructor<?> constructor : sortedConstructs) {
-                    Parameter[] params = constructor.getParameters();
-                    if (params.length == 0) {
-                        converter = (ForestConverter) constructor.newInstance(new Object[0]);
-                        break;
+    private ForestConverter instantiateConverter(
+            ApplicationContext context,
+            ForestConfiguration configuration,
+            Class<?> type,
+            Map<String, Object> parameters,
+            boolean[] incomplete) {
+        ForestConverter converter = null;
+        final ConfigurableListableBeanFactory beanFactory = context instanceof ConfigurableApplicationContext
+                ? ((ConfigurableApplicationContext) context).getBeanFactory()
+                : null;
+        try {
+            Constructor<?>[] constructors = type.getConstructors();
+            // 使用严格对称的降序比较器：优先尝试参数最多的构造器，成功后立即 break
+            List<Constructor<?>> sortedConstructs = Arrays.stream(constructors)
+                    .sorted((cons1, cons2) -> Integer.compare(cons2.getParameterCount(), cons1.getParameterCount()))
+                    .collect(Collectors.toList());
+
+            boolean blockedByCreatingDep = false;
+            for (Constructor<?> constructor : sortedConstructs) {
+                Parameter[] params = constructor.getParameters();
+                if (params.length == 0) {
+                    converter = (ForestConverter) constructor.newInstance(new Object[0]);
+                    break;
+                }
+                Object[] args = new Object[params.length];
+                Class<?>[] pTypes = constructor.getParameterTypes();
+                boolean allResolved = true;
+                for (int i = 0; i < params.length; i++) {
+                    Class<?> pType = pTypes[i];
+                    if (ForestConfiguration.class.isAssignableFrom(pType)) {
+                        args[i] = configuration;
+                    } else if (DefaultAutoConverter.class.isAssignableFrom(pType)) {
+                        args[i] = configuration.getConverterMapDirect().get(ForestDataType.AUTO);
+                        if (args[i] == null) {
+                            allResolved = false;
+                            break;
+                        }
                     } else {
-                        Object[] args = new Object[params.length];
-                        Class[] pTypes = constructor.getParameterTypes();
-                        for (int i = 0; i < params.length; i++) {
-                            Class pType = pTypes[i];
-                            if (ForestConfiguration.class.isAssignableFrom(pType)) {
-                                args[i] = configuration;
-                            } else if (DefaultAutoConverter.class.isAssignableFrom(pType)) {
-                                args[i] = configuration.getConverter(ForestDataType.AUTO);
-                            } else {
-                                Object instance = configuration.getForestObject(pType);
-                                if (instance == null) {
-                                    try {
-                                        Constructor cons = pType.getConstructor();
-                                        if (cons != null) {
-                                            instance = cons.newInstance();
-                                        }
-                                    } catch (NoSuchMethodException e) {
-                                        continue;
-                                    }
+                        // 仅从 Spring 容器已注册的 Bean 解析依赖；若容器不存在该 Bean 则跳过此多参构造器，
+                        // 自然回退至转换器 0 参构造（避免无 ObjectMapper Bean 时误造裸 ObjectMapper 破坏 Forest 默认特性）
+                        if (beanFactory != null) {
+                            final String[] candidateNames = beanFactory.getBeanNamesForType(pType, true, false);
+                            if (candidateNames.length == 0) {
+                                allResolved = false;
+                                break;
+                            }
+                            boolean depCreating = false;
+                            for (String candidateName : candidateNames) {
+                                if (beanFactory.isCurrentlyInCreation(candidateName)) {
+                                    depCreating = true;
+                                    break;
                                 }
-                                args[i] = instance;
+                            }
+                            if (depCreating) {
+                                blockedByCreatingDep = true;
+                                allResolved = false;
+                                break;
                             }
                         }
-                        converter = (ForestConverter) constructor.newInstance(args);
+                        try {
+                            Object bean = context.getBeanProvider(pType).getIfAvailable();
+                            if (bean == null) {
+                                allResolved = false;
+                                break;
+                            }
+                            args[i] = bean;
+                        } catch (BeanCurrentlyInCreationException e) {
+                            blockedByCreatingDep = true;
+                            allResolved = false;
+                            break;
+                        }
                     }
                 }
+                if (allResolved) {
+                    converter = (ForestConverter) constructor.newInstance(args);
+                    break;
+                }
+                if (blockedByCreatingDep) {
+                    // 依赖 Bean 正在创建中，先挂起等待后续完成阶段重试，不用 0 参构造覆盖
+                    incomplete[0] = true;
+                    return null;
+                }
+            }
 
-                Map<String, Object> parameters = converterItemProperties.getParameters();
+            // 仅当类不存在 0 参构造且容器内未命中依赖时，作为最后兜底尝试对依赖反射无参构造
+            if (converter == null) {
+                for (Constructor<?> constructor : sortedConstructs) {
+                    Class<?>[] pTypes = constructor.getParameterTypes();
+                    if (pTypes.length == 0) {
+                        continue;
+                    }
+                    Object[] args = new Object[pTypes.length];
+                    boolean allResolved = true;
+                    for (int i = 0; i < pTypes.length; i++) {
+                        Class<?> pType = pTypes[i];
+                        if (ForestConfiguration.class.isAssignableFrom(pType)) {
+                            args[i] = configuration;
+                        } else if (DefaultAutoConverter.class.isAssignableFrom(pType)) {
+                            args[i] = configuration.getConverterMapDirect().get(ForestDataType.AUTO);
+                        } else {
+                            try {
+                                Constructor<?> depCons = pType.getConstructor();
+                                args[i] = depCons.newInstance();
+                            } catch (NoSuchMethodException e) {
+                                allResolved = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (allResolved) {
+                        converter = (ForestConverter) constructor.newInstance(args);
+                        break;
+                    }
+                }
+            }
+
+            if (converter == null) {
+                throw new ForestRuntimeException("[Forest] Convert type '" + type.getName() + "' cannot be initialized: no suitable constructor found!");
+            }
+
+            if (parameters != null && !parameters.isEmpty()) {
                 PropertyDescriptor[] descriptors = ReflectUtils.getBeanSetters(type);
                 for (PropertyDescriptor descriptor : descriptors) {
                     String name = descriptor.getName();
+                    // 仅对 YAML 中显式配置的属性调用 setter，防止用 null 覆写转换器默认属性（如 serializerFeature）
+                    if (!parameters.containsKey(name)) {
+                        continue;
+                    }
                     Object value = parameters.get(name);
                     Method method = descriptor.getWriteMethod();
                     if (method != null) {
@@ -257,14 +370,14 @@ public class ForestBeanRegister implements ResourceLoaderAware, BeanDefinitionRe
                         }
                     }
                 }
-                configuration.getConverterMap().put(dataType, converter);
-            } catch (InstantiationException e) {
-                throw new ForestRuntimeException("[Forest] Convert type '" + type.getName() + "' cannot be initialized!", e);
-            } catch (IllegalAccessException e) {
-                throw new ForestRuntimeException("[Forest] Convert type '" + type.getName() + "' cannot be initialized!", e);
-            } catch (InvocationTargetException e) {
-                throw new ForestRuntimeException("[Forest] Convert type '" + type.getName() + "' cannot be initialized!", e);
             }
+            return converter;
+        } catch (InstantiationException e) {
+            throw new ForestRuntimeException("[Forest] Convert type '" + type.getName() + "' cannot be initialized!", e);
+        } catch (IllegalAccessException e) {
+            throw new ForestRuntimeException("[Forest] Convert type '" + type.getName() + "' cannot be initialized!", e);
+        } catch (InvocationTargetException e) {
+            throw new ForestRuntimeException("[Forest] Convert type '" + type.getName() + "' cannot be initialized!", e);
         }
     }
 

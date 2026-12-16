@@ -33,12 +33,15 @@ import com.dtflys.forest.utils.ForestDataType;
 import com.dtflys.forest.utils.NameUtils;
 import com.dtflys.forest.utils.ReflectUtils;
 import com.dtflys.forest.utils.StringUtils;
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.ObjectCodec;
+import com.fasterxml.jackson.databind.BeanDescription;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonSerializer;
+import com.fasterxml.jackson.databind.Module;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategy;
 import com.fasterxml.jackson.databind.SerializationConfig;
@@ -46,7 +49,9 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.cfg.MapperConfig;
 import com.fasterxml.jackson.databind.introspect.AnnotatedField;
+import com.fasterxml.jackson.databind.introspect.AnnotatedMember;
 import com.fasterxml.jackson.databind.introspect.AnnotatedMethod;
+import com.fasterxml.jackson.databind.introspect.BeanPropertyDefinition;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.databind.ser.DefaultSerializerProvider;
 import com.fasterxml.jackson.databind.ser.SerializerFactory;
@@ -62,8 +67,19 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.MonthDay;
+import java.time.OffsetDateTime;
+import java.time.OffsetTime;
+import java.time.Year;
+import java.time.YearMonth;
+import java.time.ZonedDateTime;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 
@@ -83,28 +99,72 @@ public class ForestJacksonConverter implements ForestJsonConverter {
 
     private final ThreadLocal<ConvertOptions> optionsThreadLocal = new InheritableThreadLocal<>();
 
+    private static final String JSR310_MODULE_CLASS = "com.fasterxml.jackson.datatype.jsr310.JavaTimeModule";
+
+    private static final Class<?>[] JAVA_TIME_STRING_TYPES = new Class<?>[]{
+            LocalDateTime.class,
+            LocalDate.class,
+            LocalTime.class,
+            YearMonth.class,
+            OffsetDateTime.class,
+            ZonedDateTime.class,
+            Instant.class,
+            OffsetTime.class,
+            MonthDay.class,
+            Year.class
+    };
+
     public ForestJacksonConverter(final ObjectMapper mapper) {
         if (mapper != null) {
+            // 外部传入的 ObjectMapper 完整保留用户的自定义模块与特性配置，仅补齐 Forest 内部 Lazy 序列化器
             this.mapper = mapper.copy();
+            registerLazyModule(this.mapper);
         } else {
-            this.mapper = new ObjectMapper();
-            SimpleModule module = new SimpleModule();
-            module.addSerializer(Lazy.class, new LazySerializer());
-            this.mapper.registerModule(module);
-            this.mapper.setSerializationInclusion(JsonInclude.Include.NON_NULL);
-            this.mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-            this.mapper.configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, false);
+            this.mapper = createDefaultObjectMapper();
         }
     }
 
     public ForestJacksonConverter() {
-        this.mapper = new ObjectMapper();
-        SimpleModule module = new SimpleModule();
+        this.mapper = createDefaultObjectMapper();
+    }
+
+    private ObjectMapper createDefaultObjectMapper() {
+        final ObjectMapper objectMapper = new ObjectMapper();
+        registerLazyModule(objectMapper);
+        registerJavaTimeModuleIfPresent(objectMapper);
+        objectMapper.setSerializationInclusion(JsonInclude.Include.NON_NULL);
+        objectMapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+        objectMapper.configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, false);
+        return objectMapper;
+    }
+
+    private void registerLazyModule(final ObjectMapper target) {
+        final SimpleModule module = new SimpleModule();
         module.addSerializer(Lazy.class, new LazySerializer());
-        this.mapper.registerModule(module);
-        this.mapper.setSerializationInclusion(JsonInclude.Include.NON_NULL);
-        this.mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-        this.mapper.configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, false);
+        target.registerModule(module);
+    }
+
+    /**
+     * 在类路径存在 jackson-datatype-jsr310 时，自动为 Forest 默认 ObjectMapper 注册 JavaTimeModule，
+     * 并仅对 java.time.* 类型应用字符串（ISO-8601）默认格式：
+     * 既不全局关闭 WRITE_DATES_AS_TIMESTAMPS（100% 保留 v1.x java.util.Date 毫秒时间戳行为），
+     * 也不覆盖字段级 @JsonFormat 注解。
+     */
+    private static void registerJavaTimeModuleIfPresent(final ObjectMapper target) {
+        try {
+            final Class<?> moduleClass = Class.forName(
+                    JSR310_MODULE_CLASS, false, ForestJacksonConverter.class.getClassLoader());
+            final Object instance = moduleClass.getDeclaredConstructor().newInstance();
+            if (instance instanceof Module) {
+                target.registerModule((Module) instance);
+                final JsonFormat.Value stringShape = JsonFormat.Value.forShape(JsonFormat.Shape.STRING);
+                for (final Class<?> timeType : JAVA_TIME_STRING_TYPES) {
+                    target.configOverride(timeType).setFormat(stringShape);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 未引入 jackson-datatype-jsr310 时静默降级，不阻断核心功能
+        }
     }
 
     private class LazySerializer extends JsonSerializer<Lazy> {
@@ -263,44 +323,54 @@ public class ForestJacksonConverter implements ForestJsonConverter {
         final ObjectMapper objectMapper = getMapper();
         final JavaType javaType = objectMapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class);
         final Map<String, Object> map = objectMapper.convertValue(obj, javaType);
-        final Method[] methods = obj.getClass().getMethods();
-        for (int i = 0; i < methods.length; i++) {
-            final Method method = methods[i];
-            final int modifiers = method.getModifiers();
-            if (!Modifier.isPublic(modifiers) || Modifier.isStatic(modifiers)) {
+        final SerializationConfig serConfig = objectMapper.getSerializationConfig();
+        final JsonInclude.Include valueInclusion = serConfig.getDefaultPropertyInclusion().getValueInclusion();
+        final boolean excludeNullByMapper = valueInclusion == JsonInclude.Include.NON_NULL
+                || valueInclusion == JsonInclude.Include.NON_EMPTY
+                || valueInclusion == JsonInclude.Include.NON_ABSENT;
+        // 复用 Jackson 自身属性内省结果（原生兼容 Java record、@JsonProperty 与 PropertyNamingStrategy），
+        // 并严格以实际序列化产物 map 的键集合为写回边界，防止将被 @JsonIgnore/@JsonIgnoreProperties 忽略的属性重新写回
+        final BeanDescription beanDesc = serConfig.introspect(objectMapper.constructType(obj.getClass()));
+        final List<BeanPropertyDefinition> properties = beanDesc.findProperties();
+        for (final BeanPropertyDefinition prop : properties) {
+            final AnnotatedMember accessor = prop.getAccessor();
+            if (accessor == null || !Lazy.class.isAssignableFrom(accessor.getRawType())) {
                 continue;
             }
-            if (Lazy.class.isAssignableFrom(method.getReturnType()) && method.getParameters().length == 0) {
-                final String name = method.getName();
-                if (!NameUtils.isGetter(name)) {
+            final String jsonKey = prop.getName();
+            if (!map.containsKey(jsonKey)) {
+                continue;
+            }
+            if (options != null && options.shouldExclude(jsonKey)) {
+                map.remove(jsonKey);
+                continue;
+            }
+            final Object rawVal;
+            try {
+                accessor.fixAccess(true);
+                rawVal = accessor.getValue(obj);
+            } catch (IllegalArgumentException e) {
+                throw new ForestRuntimeException(e);
+            }
+            if (rawVal instanceof Lazy) {
+                if (Lazy.isEvaluatingLazyValue(rawVal, request)) {
+                    map.remove(jsonKey);
                     continue;
                 }
-                final String propName = NameUtils.propNameFromGetter(name);
-                if (!map.containsKey(propName)) {
-                    continue;
-                }
-                if (options != null && options.shouldExclude(propName)) {
-                    continue;
-                }
-                try {
-                    Object val = method.invoke(obj);
-                    if (val instanceof Lazy) {
-                        if (Lazy.isEvaluatingLazyValue(val, request)) {
-                            continue;
-                        }
-                        if (options != null) {
-                            val = options.getValue(val, request);
-                            if (options.shouldIgnore(val)) {
-                                continue;
-                            }
-                        }
-                        map.put(propName, val);
+                Object evalVal = rawVal;
+                if (options != null) {
+                    evalVal = options.getValue(evalVal, request);
+                    if (options.shouldIgnore(evalVal)) {
+                        map.remove(jsonKey);
+                        continue;
                     }
-                } catch (IllegalAccessException | InvocationTargetException e) {
-                    throw new ForestRuntimeException(e);
+                }
+                if (evalVal == null && excludeNullByMapper) {
+                    map.remove(jsonKey);
+                } else {
+                    map.put(jsonKey, evalVal);
                 }
             }
-
         }
         return map;
     }
