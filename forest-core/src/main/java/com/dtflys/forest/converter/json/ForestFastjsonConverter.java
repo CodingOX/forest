@@ -25,7 +25,14 @@
 package com.dtflys.forest.converter.json;
 
 import com.alibaba.fastjson.*;
+import com.alibaba.fastjson.annotation.JSONField;
 import com.alibaba.fastjson.parser.ParserConfig;
+import com.alibaba.fastjson.serializer.JSONSerializer;
+import com.alibaba.fastjson.serializer.JavaBeanSerializer;
+import com.alibaba.fastjson.serializer.ObjectSerializer;
+import com.alibaba.fastjson.serializer.SerialContext;
+import com.alibaba.fastjson.serializer.SerializeConfig;
+import com.alibaba.fastjson.serializer.SerializeWriter;
 import com.alibaba.fastjson.serializer.SerializerFeature;
 import com.alibaba.fastjson.util.FieldInfo;
 import com.alibaba.fastjson.util.IOUtils;
@@ -37,17 +44,16 @@ import com.dtflys.forest.http.ForestBody;
 import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.Lazy;
 import com.dtflys.forest.utils.ForestDataType;
+import com.dtflys.forest.utils.RecordUtils;
 import com.dtflys.forest.utils.StringUtils;
-import com.fasterxml.jackson.databind.util.BeanUtil;
 
-import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.lang.reflect.*;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
-import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -73,6 +79,106 @@ public class ForestFastjsonConverter implements ForestJsonConverter {
     private static Field nameField;
 
     private static Method nameMethod;
+
+    /**
+     * 独立于全局 SerializeConfig 的 Record 感知序列化配置：
+     * 1) 对 Java record 返回专用 RecordObjectSerializer，直接写入 SerializeWriter 并维护原对象 SerialContext；
+     * 2) 对非 record 类不委派全局 JavaBeanSerializer/ASMSerializer，避免外部预热缓存的空 record 字段序列化器污染；
+     * 3) 若用户在全局配置中显式注册了非 JavaBeanSerializer 的自定义 ObjectSerializer，仍优先尊重用户配置。
+     */
+    private static final SerializeConfig RECORD_SERIALIZE_CONFIG = new RecordAwareSerializeConfig();
+
+    private static final ObjectSerializer RECORD_OBJECT_SERIALIZER = new RecordObjectSerializer();
+
+    private static final class RecordAwareSerializeConfig extends SerializeConfig {
+        @Override
+        public ObjectSerializer getObjectWriter(Class<?> clazz, boolean create) {
+            if (clazz != null) {
+                final ObjectSerializer globalWriter = SerializeConfig.getGlobalInstance().get(clazz);
+                if (globalWriter != null && !(globalWriter instanceof JavaBeanSerializer)) {
+                    return globalWriter;
+                }
+                if (RecordUtils.isRecord(clazz)) {
+                    return RECORD_OBJECT_SERIALIZER;
+                }
+            }
+            return super.getObjectWriter(clazz, create);
+        }
+    }
+
+    private static final class RecordFieldMeta {
+        final String name;
+        final boolean serialize;
+        final String format;
+
+        RecordFieldMeta(String name, boolean serialize, String format) {
+            this.name = name;
+            this.serialize = serialize;
+            this.format = format;
+        }
+    }
+
+    private static RecordFieldMeta resolveRecordFieldMeta(final RecordUtils.RecordComponentMeta component) {
+        final JSONField anno = component.findAnnotation(JSONField.class);
+        if (anno != null) {
+            final String customName = StringUtils.isNotEmpty(anno.name()) ? anno.name() : component.getName();
+            return new RecordFieldMeta(customName, anno.serialize(), anno.format());
+        }
+        return new RecordFieldMeta(component.getName(), true, null);
+    }
+
+    /**
+     * Fastjson 1 专用 Java Record 序列化器：
+     * 以原始 record 实例作为引用身份维护 SerialContext，完整支持自引用、间接循环、共享实例与 @JSONField 配置。
+     */
+    private static final class RecordObjectSerializer implements ObjectSerializer {
+        @Override
+        public void write(JSONSerializer serializer, Object object, Object fieldName, Type fieldType, int features) throws IOException {
+            final SerializeWriter out = serializer.out;
+            if (object == null) {
+                out.writeNull();
+                return;
+            }
+            if (!out.isEnabled(SerializerFeature.DisableCircularReferenceDetect)
+                    && serializer.containsReference(object)) {
+                serializer.writeReference(object);
+                return;
+            }
+            final SerialContext parent = serializer.getContext();
+            serializer.setContext(parent, object, fieldName, 0);
+            try {
+                out.write('{');
+                final List<RecordUtils.RecordComponentMeta> components = RecordUtils.getRecordComponents(object.getClass());
+                final boolean writeNulls = out.isEnabled(SerializerFeature.WriteMapNullValue);
+                boolean first = true;
+                for (final RecordUtils.RecordComponentMeta component : components) {
+                    final RecordFieldMeta meta = resolveRecordFieldMeta(component);
+                    if (!meta.serialize) {
+                        continue;
+                    }
+                    final Object value = component.getValue(object);
+                    if (value == null && !writeNulls) {
+                        continue;
+                    }
+                    if (!first) {
+                        out.write(',');
+                    }
+                    first = false;
+                    out.writeFieldName(meta.name, true);
+                    if (value == null) {
+                        out.writeNull();
+                    } else if (StringUtils.isNotEmpty(meta.format)) {
+                        serializer.writeWithFormat(value, meta.format);
+                    } else {
+                        serializer.writeWithFieldName(value, meta.name, component.getGenericType(), 0);
+                    }
+                }
+                out.write('}');
+            } finally {
+                serializer.setContext(parent);
+            }
+        }
+    }
 
     static {
         Class<?> clazz = FieldInfo.class;
@@ -201,9 +307,9 @@ public class ForestFastjsonConverter implements ForestJsonConverter {
 
     private String parseToString(final Object obj) {
         if (serializerFeature == null) {
-            return JSON.toJSONString(obj, SerializerFeature.WriteDateUseDateFormat);
+            return JSON.toJSONString(obj, RECORD_SERIALIZE_CONFIG, SerializerFeature.WriteDateUseDateFormat);
         }
-        return JSON.toJSONString(obj, SerializerFeature.WriteDateUseDateFormat, serializerFeature);
+        return JSON.toJSONString(obj, RECORD_SERIALIZE_CONFIG, SerializerFeature.WriteDateUseDateFormat, serializerFeature);
     }
 
     @Override
@@ -353,11 +459,15 @@ public class ForestFastjsonConverter implements ForestJsonConverter {
             }
             return newMap;
         }
-        if (nameField == null && nameMethod == null) {
-            return defaultJsonMap(obj, options);
-        }
         if (obj instanceof CharSequence) {
             return convertToJavaObject(obj.toString(), LinkedHashMap.class);
+        }
+        // JDK 16+ record 走组件反射展开，支持 @JSONField、Lazy 与 ConvertOptions（位于 nameField/nameMethod 判空之前）
+        if (RecordUtils.isRecord(obj.getClass())) {
+            return convertRecordToMap(obj, request, options);
+        }
+        if (nameField == null && nameMethod == null) {
+            return defaultJsonMap(obj, options);
         }
         final List<FieldInfo> getters = TypeUtils.computeGetters(obj.getClass(), null);
         final JSONObject json = new JSONObject(getters.size(), true);
@@ -404,14 +514,43 @@ public class ForestFastjsonConverter implements ForestJsonConverter {
         return this.dateFormat;
     }
 
+    private Map<String, Object> convertRecordToMap(final Object obj, final ForestRequest request, final ConvertOptions options) {
+        final List<RecordUtils.RecordComponentMeta> components = RecordUtils.getRecordComponents(obj.getClass());
+        final Map<String, Object> map = new LinkedHashMap<>(components.size());
+        for (final RecordUtils.RecordComponentMeta component : components) {
+            final RecordFieldMeta meta = resolveRecordFieldMeta(component);
+            if (!meta.serialize) {
+                continue;
+            }
+            final String propName = meta.name;
+            if (options != null && options.shouldExclude(propName)) {
+                continue;
+            }
+            Object value = component.getValue(obj);
+            if (Lazy.isEvaluatingLazyValue(value, request)) {
+                continue;
+            }
+            if (options != null) {
+                value = options.getValue(value, request);
+                if (options.shouldIgnore(value)) {
+                    continue;
+                }
+            }
+            map.put(propName, value);
+        }
+        return map;
+    }
+
     public Map<String, Object> defaultJsonMap(final Object obj, final ConvertOptions options) {
-        final Object jsonObj = JSON.toJSON(obj);
+        final Object jsonObj = JSON.toJSON(obj, RECORD_SERIALIZE_CONFIG);
         final Map<String, Object> map = (Map<String, Object>) jsonObj;
         if (map != null && options != null) {
-            for (Map.Entry<String, Object> entity : map.entrySet()) {
+            final Iterator<Map.Entry<String, Object>> iterator = map.entrySet().iterator();
+            while (iterator.hasNext()) {
+                final Map.Entry<String, Object> entity = iterator.next();
                 final String name = entity.getKey();
                 if (options.shouldExclude(name)) {
-                    map.remove(name);
+                    iterator.remove();
                 }
             }
         }

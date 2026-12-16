@@ -15,6 +15,7 @@ import com.dtflys.forest.utils.URLUtils;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -113,6 +114,9 @@ public class MappingURLTemplate extends MappingTemplate {
         int len = exprList.size();
         StringBuilder builder = new StringBuilder();
         SimpleQueryParameter lastQuery  = null;
+        // 区分当前处于 query 参数名阶段（尚未遇到 '='）还是参数值阶段（已遇到 '='），
+        // 避免 ?a=1&{k}={v} 或 ?pre_{k}={v} 将 '=' 误拼入参数值
+        boolean inQueryValue = false;
         for (int i = 0; i < len; i++) {
             MappingExpr expr = exprList.get(i);
             String exprVal = String.valueOf(renderExpression(scope, jsonConverter, expr, args, allowEmptyBrace, !renderedQuery));
@@ -121,46 +125,85 @@ public class MappingURLTemplate extends MappingTemplate {
                 // 已渲染到查询参数
                 if (lastQuery != null && (
                         expr instanceof MappingUrlEncodedExpr)) {
-                    // 在查询参数的位置进行变量引用
-                    Object lastQueryValue = lastQuery.getValue();
-                    String queryVal = lastQueryValue == null ? exprVal : lastQueryValue + exprVal;
-                    lastQuery.setValue(queryVal);
+                    if (inQueryValue) {
+                        // 在查询参数值位置进行变量引用，保留整段作为单个参数值（含 &/= 将按值编码）
+                        Object lastQueryValue = lastQuery.getValue();
+                        String queryVal = lastQueryValue == null ? exprVal : lastQueryValue + exprVal;
+                        lastQuery.setValue(queryVal);
+                    } else {
+                        // 在查询参数名位置进行变量引用（如 ?pre_{k}={v}），拼入参数名
+                        lastQuery = appendQueryName(queries, lastQuery, exprVal);
+                    }
                 } else {
-                    // 非变量引用
-                    String[] subQueries = exprVal.split("&");
+                    // 非变量引用，或 lastQuery 已由前一个末尾 '&' 复位
+                    if (exprVal.isEmpty()) {
+                        continue;
+                    }
+                    String[] subQueries = exprVal.split("&", -1);
                     int subQueryLen = subQueries.length;
                     int k = 1;
-                    if (exprVal.charAt(0) != '&') {
+                    if (exprVal.charAt(0) == '&') {
+                        // 以 '&' 开头时立即结束上一个查询参数，避免独立 "&" 片段残留旧 lastQuery
+                        lastQuery = null;
+                        inQueryValue = false;
+                    } else {
                         // 非连接符 & 开头
                         String lastQueryPartVal = subQueries[0];
                         if (lastQuery != null) {
-                            // 可能要接着上一个查询参数
-                            Object lastQueryValue = lastQuery.getValue();
-                            String queryVal = lastQueryValue == null ? lastQueryPartVal : lastQueryValue + lastQueryPartVal;
-                            lastQuery.setValue(queryVal);
+                            if (inQueryValue) {
+                                // 继续拼接上一个查询参数的值
+                                Object lastQueryValue = lastQuery.getValue();
+                                String queryVal = lastQueryValue == null ? lastQueryPartVal : lastQueryValue + lastQueryPartVal;
+                                lastQuery.setValue(queryVal);
+                            } else {
+                                // 上一个查询参数仍处于参数名阶段，按首个 '=' 切分键后缀与值前缀
+                                int eqIndex = lastQueryPartVal.indexOf('=');
+                                if (eqIndex >= 0) {
+                                    String keySuffix = lastQueryPartVal.substring(0, eqIndex);
+                                    if (!keySuffix.isEmpty()) {
+                                        lastQuery = appendQueryName(queries, lastQuery, keySuffix);
+                                    }
+                                    inQueryValue = true;
+                                    String valPrefix = lastQueryPartVal.substring(eqIndex + 1);
+                                    if (StringUtils.isNotBlank(valPrefix)) {
+                                        lastQuery.setValue(valPrefix);
+                                    }
+                                } else {
+                                    lastQuery = appendQueryName(queries, lastQuery, lastQueryPartVal);
+                                }
+                            }
                         } else {
-                            // 可能是第一个查询参数
+                            // 新的查询参数段（首位或紧接末尾 '&' 之后）
                             String[] keyValue = lastQueryPartVal.split("=", 2);
                             if (keyValue.length == 1) {
                                 lastQuery = new SimpleQueryParameter(queries, lastQueryPartVal, true);
+                                inQueryValue = false;
                             } else {
                                 lastQuery = new SimpleQueryParameter(queries, keyValue[0], keyValue[1], true);
+                                inQueryValue = true;
                             }
                             queries.addQuery(lastQuery);
                         }
                     }
-                    // 解析查询参数
+                    // 解析后续由 '&' 分隔的查询参数；空段（末尾 '&' 或连续 '&&'）仅复位 lastQuery，不插入空参数
                     for ( ; k < subQueryLen; k++) {
                         String queryItem = subQueries[k];
+                        if (queryItem.isEmpty()) {
+                            lastQuery = null;
+                            inQueryValue = false;
+                            continue;
+                        }
                         String[] keyValue = queryItem.split("=", 2);
                         if (keyValue.length == 1) {
                             lastQuery = new SimpleQueryParameter(queries, queryItem, true);
+                            inQueryValue = false;
                         } else {
                             lastQuery = new SimpleQueryParameter(queries, keyValue[0], true);
                             String queryVal = keyValue[1];
                             if (StringUtils.isNotBlank(queryVal)) {
                                 lastQuery.setValue(queryVal);
                             }
+                            inQueryValue = true;
                         }
                         queries.addQuery(lastQuery);
                     }
@@ -344,15 +387,24 @@ public class MappingURLTemplate extends MappingTemplate {
                 if (renderedQuery) {
                     if (queryIndex + 1 < exprVal.length()) {
                         String queryStr = exprVal.substring(queryIndex + 1);
-                        String[] queryItems = queryStr.split("&");
-                        if (queryItems.length > 0) {
-                            for (String queryItem : queryItems) {
-                                String[] keyValue = queryItem.split("=", 2);
-                                lastQuery = new SimpleQueryParameter(queries, keyValue[0], true);
-                                queries.addQuery(lastQuery);
-                                if (keyValue.length > 1 && StringUtils.isNotBlank(keyValue[1])) {
+                        // 使用 split("&", -1) 保留末尾 '&' 语义：遇到空段时复位 lastQuery，防止后续模板变量黏连进前一个参数值
+                        String[] queryItems = queryStr.split("&", -1);
+                        for (String queryItem : queryItems) {
+                            if (queryItem.isEmpty()) {
+                                lastQuery = null;
+                                inQueryValue = false;
+                                continue;
+                            }
+                            String[] keyValue = queryItem.split("=", 2);
+                            lastQuery = new SimpleQueryParameter(queries, keyValue[0], true);
+                            queries.addQuery(lastQuery);
+                            if (keyValue.length > 1) {
+                                inQueryValue = true;
+                                if (StringUtils.isNotBlank(keyValue[1])) {
                                     lastQuery.setValue(keyValue[1]);
                                 }
+                            } else {
+                                inQueryValue = false;
                             }
                         }
                     }
@@ -448,6 +500,24 @@ public class MappingURLTemplate extends MappingTemplate {
             listener.onChanged(this, url);
         }
         return url;
+    }
+
+    /**
+     * 在参数名阶段（尚未遇到 '='）向当前最后一个查询参数名追加片段，并同步替换 queries 尾部项。
+     */
+    private static SimpleQueryParameter appendQueryName(
+            final ForestQueryMap queries, final SimpleQueryParameter current, final String suffix) {
+        if (StringUtils.isEmpty(suffix)) {
+            return current;
+        }
+        final SimpleQueryParameter merged = new SimpleQueryParameter(queries, current.getName() + suffix, true);
+        final List<SimpleQueryParameter> all = queries.queryValues();
+        if (!all.isEmpty() && all.get(all.size() - 1) == current) {
+            all.set(all.size() - 1, merged);
+        } else {
+            queries.addQuery(merged);
+        }
+        return merged;
     }
 
     private static boolean isBracketedIPv6(CharSequence candidate) {

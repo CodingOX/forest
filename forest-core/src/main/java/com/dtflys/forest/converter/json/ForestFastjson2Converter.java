@@ -37,6 +37,7 @@ import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.Lazy;
 import com.dtflys.forest.utils.ForestDataType;
 import com.dtflys.forest.utils.NameUtils;
+import com.dtflys.forest.utils.RecordUtils;
 import com.dtflys.forest.utils.ReflectUtils;
 import com.dtflys.forest.utils.StringUtils;
 
@@ -258,8 +259,32 @@ public class ForestFastjson2Converter implements ForestJsonConverter {
             return Collections.emptyMap();
         }
         final Class<?> objClass = obj.getClass();
-        final Method[] methods = objClass.getMethods();
         Map<String, Object> lazyProps = null;
+        if (RecordUtils.isRecord(objClass)) {
+            // 兼容 JDK 16+ record 的无 get 前缀 Lazy 组件访问器
+            for (final RecordUtils.RecordComponentMeta component : RecordUtils.getRecordComponents(objClass)) {
+                final Method accessor = component.getAccessor();
+                if (accessor == null || !Lazy.class.isAssignableFrom(accessor.getReturnType())) {
+                    continue;
+                }
+                final String serializedName = resolveSerializedPropertyName(objClass, accessor, component.getName());
+                if (serializedName == null || !jsonObject.containsKey(serializedName)) {
+                    continue;
+                }
+                if (options != null && options.shouldExclude(serializedName)) {
+                    continue;
+                }
+                final Object val = component.getValue(obj);
+                if (val instanceof Lazy) {
+                    if (lazyProps == null) {
+                        lazyProps = new LinkedHashMap<>();
+                    }
+                    lazyProps.put(serializedName, val);
+                }
+            }
+            return lazyProps != null ? lazyProps : Collections.emptyMap();
+        }
+        final Method[] methods = objClass.getMethods();
         for (final Method method : methods) {
             final int modifiers = method.getModifiers();
             if (!Modifier.isPublic(modifiers) || Modifier.isStatic(modifiers)) {

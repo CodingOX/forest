@@ -45,17 +45,16 @@ public class HttpclientBodyBuilder<T extends HttpEntityEnclosingRequestBase> ext
             com.dtflys.forest.backend.ContentType mineContentType,
             String contentType,
             boolean mergeCharset) {
-        StringEntity entity = new StringEntity(text, charset);
-        if (charset == null && mergeCharset) {
-            if (!contentType.contains("charset=")) {
-                contentType = contentType + ";charset=" + charset;
-            } else {
-                String[] strs = contentType.split("charset=");
-                contentType = strs[0] + "charset=" + charset;
-            }
-            entity.setContentEncoding(charset);
+        // 空 charset 显式兜底 UTF-8，避免 StringEntity(text, null) 回落 ISO-8859-1 乱码
+        final Charset effectiveCharset = StringUtils.isNotBlank(charset)
+                ? Charset.forName(charset)
+                : (mineContentType != null && mineContentType.getCharset() != null ? mineContentType.getCharset() : StandardCharsets.UTF_8);
+        final String effectiveContentType = resolveEffectiveContentType(
+                request, contentType, mineContentType, charset, mergeCharset, null);
+        StringEntity entity = new StringEntity(text, effectiveCharset);
+        if (StringUtils.isNotBlank(effectiveContentType)) {
+            entity.setContentType(effectiveContentType);
         }
-        entity.setContentType(contentType);
         httpReq.setEntity(entity);
     }
 
@@ -80,14 +79,19 @@ public class HttpclientBodyBuilder<T extends HttpEntityEnclosingRequestBase> ext
                                Charset charset,
                                String contentType,
                                LifeCycleHandler lifeCycleHandler) {
-        String boundary = request.getBoundary();
-        // 显式指定 multipart/form-data Content-Type 时确保生成并回写 boundary，避免请求头缺失 boundary 参数
-        if (StringUtils.isEmpty(boundary)) {
-            boundary = StringUtils.generateBoundary();
-            request.setBoundary(boundary);
-        }
+        // 统一通过 ensureMultipartBoundary 生成并回写 boundary，兼容 bodyType=MULTIPART 无显式头及含 charset 参数场景
+        String boundary = ensureMultipartBoundary(request, contentType);
         MultipartEntityBuilder entityBuilder = MultipartEntityBuilder.create();
         entityBuilder.setBoundary(boundary);
+        final String rawContentType = request.getContentType();
+        if (StringUtils.isNotBlank(rawContentType)) {
+            final com.dtflys.forest.backend.ContentType parsed =
+                    new com.dtflys.forest.backend.ContentType(rawContentType, StandardCharsets.UTF_8);
+            if (parsed.isMultipart() && StringUtils.isNotBlank(parsed.getSubType())) {
+                // 同步 multipart 子类型（如 multipart/mixed），与 OkHttp3 保持对称
+                entityBuilder.setMimeSubtype(parsed.getSubType());
+            }
+        }
         // 统一使用 UTF-8（或请求指定字符集）+ RFC6532 模式，修复仅上传单文件时回退 STRICT/US-ASCII 导致中文文件名变 ???? 乱码的问题
         ForestJsonConverter jsonConverter = request.getConfiguration().getJsonConverter();
         Charset effectiveCharset = charset != null ? charset : StandardCharsets.UTF_8;
@@ -115,6 +119,9 @@ public class HttpclientBodyBuilder<T extends HttpEntityEnclosingRequestBase> ext
             }
         }
         List<ForestMultipart> multiparts = request.getMultiparts();
+        if (!multiparts.isEmpty() && lifeCycleHandler != null && !request.isDownloadFile()) {
+            request.setUploadProgressEnabled(true);
+        }
         for (ForestMultipart multipart : multiparts) {
             String name = multipart.getName();
             String fileName = multipart.getOriginalFileName();
@@ -160,19 +167,36 @@ public class HttpclientBodyBuilder<T extends HttpEntityEnclosingRequestBase> ext
                                  final com.dtflys.forest.backend.ContentType mineContentType,
                                  byte[] bytes,
                                  boolean mergeCharset) {
-        if (StringUtils.isBlank(contentTypeWithoutParams) ) {
-            contentTypeWithoutParams = ContentType.APPLICATION_OCTET_STREAM.toString();
+        setBinaryBody(httpReq, request, charset, contentTypeWithoutParams, mineContentType, bytes, mergeCharset, null);
+    }
+
+    @Override
+    protected void setBinaryBody(T httpReq,
+                                 ForestRequest request,
+                                 String charset,
+                                 String contentTypeWithoutParams,
+                                 final com.dtflys.forest.backend.ContentType mineContentType,
+                                 byte[] bytes,
+                                 boolean mergeCharset,
+                                 LifeCycleHandler lifeCycleHandler) {
+        final String effectiveContentType = resolveEffectiveContentType(
+                request,
+                contentTypeWithoutParams,
+                mineContentType,
+                charset,
+                mergeCharset,
+                ContentType.APPLICATION_OCTET_STREAM.toString());
+        final ByteArrayEntity entity;
+        if (shouldReportUploadProgress(request, lifeCycleHandler)) {
+            request.setUploadProgressEnabled(true);
+            entity = new HttpclientProgressByteArrayEntity(request, bytes, lifeCycleHandler);
+        } else {
+            entity = new ByteArrayEntity(bytes);
         }
-        if (charset == null && mergeCharset) {
-            if (!contentTypeWithoutParams.contains("charset=")) {
-                contentTypeWithoutParams = contentTypeWithoutParams + ";charset=" + charset;
-            } else {
-                String[] strs = contentTypeWithoutParams.split("charset=");
-                contentTypeWithoutParams = strs[0] + "charset=" + charset;
-            }
+        // 使用 entity.setContentType(String) 完整保留 domain-name 等自定义参数，避免 ContentType.create 对分号参数抛 IllegalArgumentException
+        if (StringUtils.isNotBlank(effectiveContentType)) {
+            entity.setContentType(effectiveContentType);
         }
-        ContentType ctype = ContentType.create(contentTypeWithoutParams, charset);
-        HttpEntity entity = new ByteArrayEntity(bytes, ctype);
         httpReq.setEntity(entity);
     }
 

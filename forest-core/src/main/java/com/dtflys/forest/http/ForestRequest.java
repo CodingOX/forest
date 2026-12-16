@@ -269,9 +269,19 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
     private ForestVariable readTimeout;
 
     /**
-     * 是否开启解压GZIP响应内容
+     * 未设置任何有效超时且全局配置亦为无效值时的最终安全兜底毫秒数（绝不兜底为 0 防止静默无限挂起）
      */
-    private boolean decompressResponseGzipEnabled = false;
+    private static final int DEFAULT_FALLBACK_TIMEOUT_MS = 3000;
+
+    /**
+     * 是否开启解压GZIP响应内容（默认开启，当响应带 gzip/x-gzip Content-Encoding 时自动解压，可通过 @DecompressGzip(false) 显式禁用）
+     */
+    private boolean decompressResponseGzipEnabled = true;
+
+    /**
+     * 允许触发 GZIP 响应解压的压缩格式声明（默认 {@code "gzip"}）
+     */
+    private String decompressResponseGzipEncoding = "gzip";
 
     /**
      * SSL协议
@@ -396,6 +406,16 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
      * 是否下载文件
      */
     private boolean isDownloadFile = false;
+
+    /**
+     * 本次执行是否已附加上传进度包装体（用于隔离非下载上传请求的响应侧进度回调，防空 200 覆盖上传完成态）
+     */
+    private boolean uploadProgressEnabled = false;
+
+    /**
+     * 本次执行是否已开始消费不可重放的一次性流请求体（防止重试链路二次发送已耗尽的 InputStream）
+     */
+    private boolean oneShotBodyConsumed = false;
 
     /**
      * 上传/下载进度监听的步长
@@ -1601,6 +1621,57 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
     }
 
     /**
+     * 获取本次请求是否已启用上传进度上报
+     */
+    public boolean isUploadProgressEnabled() {
+        return uploadProgressEnabled;
+    }
+
+    /**
+     * 设置本次请求是否已启用上传进度上报
+     */
+    public void setUploadProgressEnabled(boolean uploadProgressEnabled) {
+        this.uploadProgressEnabled = uploadProgressEnabled;
+    }
+
+    /**
+     * 获取本次请求是否已消费一次性流请求体
+     */
+    public boolean isOneShotBodyConsumed() {
+        return oneShotBodyConsumed;
+    }
+
+    /**
+     * 标记本次请求已开始消费一次性流请求体
+     */
+    public void setOneShotBodyConsumed(boolean oneShotBodyConsumed) {
+        this.oneShotBodyConsumed = oneShotBodyConsumed;
+    }
+
+    /**
+     * 判断 boundary 是否包含 RFC 7230 token 以外字符（如 '='、空格、';'），序列化到 Header 时需用双引号包裹
+     */
+    private static boolean needsBoundaryQuoting(final String boundary) {
+        for (int i = 0, len = boundary.length(); i < len; i++) {
+            final char c = boundary.charAt(i);
+            final boolean isTokenChar = (c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')
+                    || c == '!' || c == '#' || c == '$' || c == '%' || c == '&'
+                    || c == '\'' || c == '*' || c == '+' || c == '-' || c == '.'
+                    || c == '^' || c == '_' || c == '`' || c == '|' || c == '~';
+            if (!isTokenChar) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String formatBoundaryHeaderValue(final String boundary) {
+        return needsBoundaryQuoting(boundary) ? "\"" + boundary + "\"" : boundary;
+    }
+
+    /**
      * 获取 Content-Type 请求头的 boundary 字符串
      * <p>
      * 如果 Content-Type 请求中没有 boundary 字符串,
@@ -1617,14 +1688,19 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
         if (group.length > 1) {
             for (int i = 1; i < group.length; i++) {
                 String subContentType = group[i];
-                String[] nvPair = subContentType.split("=");
+                String[] nvPair = subContentType.split("=", 2);
                 if (nvPair.length > 1) {
                     String name = nvPair[0].trim();
                     String value = nvPair[1].trim();
                     if ("boundary".equalsIgnoreCase(name)) {
+                        // 按 RFC 2046 剥离首尾成对双引号，返回真实分隔符值
+                        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                            value = value.substring(1, value.length() - 1);
+                        }
                         if (StringUtils.isBlank(value)) {
-                            setBoundary(StringUtils.generateBoundary());
-                            return getBoundary();
+                            String generated = StringUtils.generateBoundary();
+                            setBoundary(generated);
+                            return generated;
                         }
                         return value;
                     }
@@ -1646,13 +1722,21 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
             throw new ForestRuntimeException(
                     "boundary cannot be add to request, due to the header 'Content-Type' is empty");
         }
+        if (StringUtils.isBlank(boundary)
+                || boundary.indexOf('\r') >= 0
+                || boundary.indexOf('\n') >= 0
+                || boundary.indexOf('"') >= 0) {
+            throw new ForestRuntimeException(
+                    "invalid multipart boundary value: must be non-blank and must not contain CR/LF or quotes");
+        }
+        final String formattedBoundary = formatBoundaryHeaderValue(boundary);
         String[] group = contentType.split(";");
         int idx = -1;
         String boundaryName = "boundary";
         if (group.length > 1) {
             for (int i = 1; i < group.length; i++) {
                 String subContentType = group[i];
-                String[] nvPair = subContentType.split("=");
+                String[] nvPair = subContentType.split("=", 2);
                 if (nvPair.length > 1) {
                     String name = nvPair[0].trim();
                     if ("boundary".equalsIgnoreCase(name)) {
@@ -1667,17 +1751,29 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
                 for (int i = 1; i < group.length; i++) {
                     builder.append(";");
                     if (i == idx) {
-                        builder.append(boundaryName)
+                        builder.append(" ")
+                                .append(boundaryName)
                                 .append("=")
-                                .append(boundary);
+                                .append(formattedBoundary);
                     } else {
                         builder.append(group[i]);
                     }
                 }
                 this.setContentType(builder.toString());
+            } else {
+                // Content-Type 已含 charset 等参数但缺 boundary 时，清理尾部多余分号后追加 boundary
+                String base = contentType.trim();
+                while (base.endsWith(";")) {
+                    base = base.substring(0, base.length() - 1).trim();
+                }
+                this.setContentType(base + "; boundary=" + formattedBoundary);
             }
         } else {
-            this.setContentType(contentType + ";boundary=" + boundary);
+            String base = contentType.trim();
+            while (base.endsWith(";")) {
+                base = base.substring(0, base.length() - 1).trim();
+            }
+            this.setContentType(base + "; boundary=" + formattedBoundary);
         }
         return this;
     }
@@ -2685,16 +2781,9 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
     public ContentType mineContentType() {
         String contentType = getContentType();
 
-        if (StringUtils.isEmpty(contentType)) {
+        // 保留未设置 Content-Type 时的默认表单推导，防止构造空 ContentType 引发下游异常
+        if (StringUtils.isBlank(contentType)) {
             contentType = ContentType.APPLICATION_X_WWW_FORM_URLENCODED;
-        }
-
-        String[] typeGroup = contentType.split(";[ \t]*charset=");
-        String mineType = typeGroup[0];
-        boolean hasDefinedCharset = typeGroup.length > 1;
-
-        if (StringUtils.isEmpty(mineType)) {
-            mineType = ContentType.APPLICATION_X_WWW_FORM_URLENCODED;
         }
 
         Charset mineCharset = null;
@@ -2707,9 +2796,14 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
         } else {
             mineCharset = Charset.forName(strCharset);
         }
-        ContentType mineContentType = new ContentType(mineType, mineCharset);
-        if (hasDefinedCharset) {
-            mineContentType.definedCharsetName(typeGroup[1]);
+        // 直接交由 ContentType 按 ';' 完整拆解全部参数（含 charset 后置自定义参数、大小写与引号），不再用 fragile regex split
+        ContentType mineContentType = new ContentType(contentType, mineCharset);
+        if (mineContentType.isEmpty()) {
+            ContentType fallback = new ContentType(ContentType.APPLICATION_X_WWW_FORM_URLENCODED, mineContentType.getCharset());
+            if (mineContentType.isHasDefinedCharset()) {
+                fallback.definedCharsetName(mineContentType.getCharsetName());
+            }
+            return fallback;
         }
         return mineContentType;
     }
@@ -2769,7 +2863,11 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
     @Deprecated
     public int getTimeout() {
         final Integer timeoutInt = ForestVariable.getIntegerValue(timeout, this);
-        return timeoutInt != null ? timeoutInt : configuration.getTimeout();
+        if (timeoutInt != null) {
+            return timeoutInt;
+        }
+        final Integer configTimeout = configuration != null ? configuration.getTimeout() : null;
+        return configTimeout != null ? configTimeout : DEFAULT_FALLBACK_TIMEOUT_MS;
     }
 
     /**
@@ -2790,7 +2888,11 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
      * @return 连接超时时间
      */
     public Integer getConnectTimeout() {
-        return ForestVariable.getIntegerValue(connectTimeout, this);
+        final Integer raw = ForestVariable.getIntegerValue(connectTimeout, this);
+        if (raw != null) {
+            return raw;
+        }
+        return configuration != null ? configuration.getConnectTimeout() : null;
     }
 
     /**
@@ -2877,7 +2979,11 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
      * @since 1.5.6
      */
     public Integer getReadTimeout() {
-        return ForestVariable.getIntegerValue(readTimeout, this);
+        final Integer raw = ForestVariable.getIntegerValue(readTimeout, this);
+        if (raw != null) {
+            return raw;
+        }
+        return configuration != null ? configuration.getReadTimeout() : null;
     }
 
 
@@ -2958,6 +3064,59 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
 
 
     /**
+     * 统一解析最终生效的连接超时毫秒数（始终返回非负值：0 表示显式无限，负值与 null 统一视为未设置向下回落）
+     * <p>严格区分请求原始配置与全局回落：请求原始 connectTimeout &gt; 请求原始 timeout &gt; 全局 connectTimeout &gt; 全局 timeout &gt; 3000ms</p>
+     *
+     * @return 生效的连接超时毫秒数（>= 0）
+     */
+    public int resolveConnectTimeout() {
+        return resolveTimeoutValue(
+                ForestVariable.getIntegerValue(this.connectTimeout, this),
+                ForestVariable.getIntegerValue(this.timeout, this),
+                configuration != null ? configuration.getConnectTimeout() : null,
+                configuration != null ? configuration.getTimeout() : null);
+    }
+
+    /**
+     * 统一解析最终生效的读取超时毫秒数（取 SSE 放大前的有效值，始终返回非负值：0 表示显式无限）
+     * <p>严格区分请求原始配置与全局回落：请求原始 readTimeout &gt; 请求原始 timeout &gt; 全局 readTimeout &gt; 全局 timeout &gt; 3000ms</p>
+     *
+     * @return 生效的读取超时毫秒数（>= 0）
+     */
+    public int resolveReadTimeout() {
+        return resolveTimeoutValue(
+                ForestVariable.getIntegerValue(this.readTimeout, this),
+                ForestVariable.getIntegerValue(this.timeout, this),
+                configuration != null ? configuration.getReadTimeout() : null,
+                configuration != null ? configuration.getTimeout() : null);
+    }
+
+    /**
+     * 统一解析最终生效的写入超时毫秒数（当前与读取超时保持一致，始终返回非负值）
+     *
+     * @return 生效的写入超时毫秒数（>= 0）
+     */
+    public int resolveWriteTimeout() {
+        return resolveReadTimeout();
+    }
+
+    private static int resolveTimeoutValue(Integer reqSpecific, Integer reqTimeout, Integer globalSpecific, Integer globalTimeout) {
+        if (TimeUtils.isNotNone(reqSpecific)) {
+            return reqSpecific;
+        }
+        if (TimeUtils.isNotNone(reqTimeout)) {
+            return reqTimeout;
+        }
+        if (TimeUtils.isNotNone(globalSpecific)) {
+            return globalSpecific;
+        }
+        if (TimeUtils.isNotNone(globalTimeout)) {
+            return globalTimeout;
+        }
+        return DEFAULT_FALLBACK_TIMEOUT_MS;
+    }
+
+    /**
      * 是否开启解压GZIP响应内容
      *
      * @return {@code true}为开启，否则不开启
@@ -2974,6 +3133,26 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
      */
     public ForestRequest<T> setDecompressResponseGzipEnabled(boolean decompressResponseGzipEnabled) {
         this.decompressResponseGzipEnabled = decompressResponseGzipEnabled;
+        return this;
+    }
+
+    /**
+     * 获取允许触发响应 GZIP 解压的压缩编码声明
+     *
+     * @return 压缩编码（默认 {@code "gzip"}）
+     */
+    public String getDecompressResponseGzipEncoding() {
+        return decompressResponseGzipEncoding;
+    }
+
+    /**
+     * 设置允许触发响应 GZIP 解压的压缩编码声明
+     *
+     * @param decompressResponseGzipEncoding 压缩编码
+     * @return {@link ForestRequest}类实例
+     */
+    public ForestRequest<T> setDecompressResponseGzipEncoding(String decompressResponseGzipEncoding) {
+        this.decompressResponseGzipEncoding = decompressResponseGzipEncoding;
         return this;
     }
 
@@ -3094,15 +3273,9 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
      * @since 1.5.23
      */
     public String clientKey() {
-        int timeout = getTimeout();
-        Integer connectTimeout = connectTimeout();
-        Integer readTimeout = readTimeout();
-        if (TimeUtils.isNone(connectTimeout)) {
-            connectTimeout = timeout;
-        }
-        if (TimeUtils.isNone(readTimeout)) {
-            readTimeout = timeout;
-        }
+        final int connectTimeout = resolveConnectTimeout();
+        final int readTimeout = resolveReadTimeout();
+        final int writeTimeout = resolveWriteTimeout();
         StringBuilder builder = new StringBuilder();
         builder.append(getProtocol())
                 .append("/")
@@ -3113,7 +3286,8 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
                 .append(connectTimeout);
         
         if (isSSE()) {
-            builder.append("-sse");
+            // SSE 读超时虽放大为无限，但 OkHttp 写超时仍受 writeTimeout 约束，须纳入缓存 Key 防串用
+            builder.append("-sse-").append(writeTimeout);
         } else {
             builder.append("-").append(readTimeout);
         }
@@ -3461,6 +3635,43 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
 
 
     /**
+     * 添加原始键值对 Map Body 数据：对 CharSequence 值按常量透传，不做二次模板编译（保留空 Map 走 ObjectRequestBody 的既有分支）
+     *
+     * @param bodyMap 请求体键值对 Map
+     * @param contentType 子项 Content-Type
+     * @return {@link ForestRequest}类实例
+     */
+    public ForestRequest<T> addRawBody(Map bodyMap, String contentType) {
+        if (bodyMap == null) {
+            return this;
+        }
+        if (bodyMap.isEmpty()) {
+            addBody(new ObjectRequestBody(bodyMap));
+            return this;
+        }
+        for (Object key : bodyMap.keySet()) {
+            Object value = bodyMap.get(key);
+            addRawBody(String.valueOf(key), contentType, value);
+        }
+        return this;
+    }
+
+    /**
+     * 添加原始键值对类型 Body 数据：对 CharSequence 值按 ConstantVariable 原样透传，非 CharSequence（如 Lazy/ForestVariable/POJO）沿用 ForestVariable.create
+     *
+     * @param name 字段名
+     * @param contentType 该请求体项的 Content-Type
+     * @param value 字段值
+     * @return {@link ForestRequest}类实例
+     */
+    public ForestRequest<T> addRawBody(String name, String contentType, Object value) {
+        final ForestVariable variable = value instanceof CharSequence
+                ? new ConstantVariable(value.toString())
+                : ForestVariable.create(value);
+        return addBody(new NameValueRequestBody(name, contentType, variable));
+    }
+
+    /**
      * 添加键值对类型Body数据
      *
      * @param name 字段名
@@ -3557,6 +3768,36 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
     public ForestRequest<T> addNameValue(List<RequestNameValue> nameValueList) {
         for (RequestNameValue nameValue : nameValueList) {
             addNameValue(nameValue);
+        }
+        return this;
+    }
+
+    /**
+     * 添加运行时方法参数键值对：Body 中的 CharSequence 值按原始常量写入（防止二次模板编译），Header/Query 沿用原有分发逻辑
+     *
+     * @param nameValue 键值对对象
+     * @return {@link ForestRequest}类实例
+     */
+    public ForestRequest<T> addRawNameValue(RequestNameValue nameValue) {
+        if (nameValue.isInHeader()) {
+            this.addHeader(nameValue.getName(), nameValue.getValue());
+        } else if (nameValue.isInQuery()) {
+            this.addQuery(nameValue.getName(), nameValue.getValue());
+        } else if (nameValue.isInBody()) {
+            this.addRawBody(nameValue.getName(), nameValue.getPartContentType(), nameValue.getValue());
+        }
+        return this;
+    }
+
+    /**
+     * 批量添加运行时方法参数键值对（Body 中字符串值不做二次模板编译）
+     *
+     * @param nameValueList 键值对列表
+     * @return {@link ForestRequest}类实例
+     */
+    public ForestRequest<T> addRawNameValue(List<RequestNameValue> nameValueList) {
+        for (RequestNameValue nameValue : nameValueList) {
+            addRawNameValue(nameValue);
         }
         return this;
     }
@@ -5455,6 +5696,13 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
         if (ex == null) {
             ex = new ForestRetryException(this, maxRetryCount, getCurrentRetryCount());
         }
+        // 不可重放的一次性流请求体一旦开始写入线缆即禁止重试，防止重发空/截断数据
+        if (oneShotBodyConsumed) {
+            if (ex.getCause() != null) {
+                throw ex.getCause();
+            }
+            return null;
+        }
         if (response == null || !retryEnabled) {
             throw ex.getCause();
         }
@@ -5521,17 +5769,24 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
         newRequest.query.request = newRequest;
         newRequest.headers = this.headers.clone(newRequest);
         newRequest.timeout = this.timeout;
+        newRequest.connectTimeout = this.connectTimeout;
+        newRequest.readTimeout = this.readTimeout;
         newRequest.filename = this.filename;
         newRequest.charset = this.charset;
         newRequest.decoder = this.decoder;
         newRequest.autoRedirection = this.autoRedirection;
         newRequest.authenticator = this.authenticator;
         newRequest.decompressResponseGzipEnabled = this.decompressResponseGzipEnabled;
+        newRequest.decompressResponseGzipEncoding = this.decompressResponseGzipEncoding;
+        newRequest.autoCookieSaveAndLoadEnabled = this.autoCookieSaveAndLoadEnabled;
         newRequest.responseEncode = this.responseEncode;
         newRequest.isDownloadFile = this.isDownloadFile;
+        newRequest.uploadProgressEnabled = false;
+        newRequest.oneShotBodyConsumed = false;
         newRequest.proxy = this.proxy;
         newRequest.keyStore = this.keyStore;
         newRequest.async = this.async;
+        newRequest.asyncMode = this.asyncMode;
         newRequest.retryer = this.retryer;
         newRequest.maxRetryCount = this.maxRetryCount;
         newRequest.maxRetryInterval = this.maxRetryInterval;
@@ -5567,6 +5822,8 @@ public class ForestRequest<T> extends AbstractVariableScope<ForestRequest<T>> im
      * @return 接受到请求响应后，其响应内容反序列化成对象的结果
      */
     public Object execute(HttpBackend backend, LifeCycleHandler lifeCycleHandler) {
+        // 每次新发起 execute() 复位一次性流消费标记（重试循环位于 executor 内部，不会误复位）
+        this.oneShotBodyConsumed = false;
         setLifeCycleHandler(lifeCycleHandler);
         processRedirectionRequest();
         // 执行 beforeExecute

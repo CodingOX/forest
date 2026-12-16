@@ -39,7 +39,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.net.MalformedURLException;
 import java.net.SocketTimeoutException;
+import java.net.URL;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
@@ -90,6 +92,11 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
      * 是否为Gzip压缩
      */
     protected boolean isGzip = false;
+
+    /**
+     * 响应字节缓存是否已由后端完成 GZIP 解压，避免 {@link #byteToString(byte[])} 重复解压
+     */
+    protected volatile boolean bytesDecompressed = false;
 
     /**
      * 是否已经打印过响应日志
@@ -145,6 +152,11 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
      * 请求发送过程中可能产生的异常
      */
     protected volatile Throwable exception;
+
+    /**
+     * 响应结果反序列化转换阶段记录的异常（与 HTTP 网络异常解耦，避免重复执行 SuccessWhen）
+     */
+    private volatile Throwable resultConversionException;
 
     /**
      * 响应内容反序列化成对象后的结果
@@ -289,9 +301,13 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
                 return null;
             }
             try {
+                final ForestURL originUrl = request.url();
+                final String resolvedLocation = resolveRedirectionLocation(originUrl, location);
                 final ForestRequest<T> redirectRequest = request.clone();
                 redirectRequest.clearQueries();
-                redirectRequest.setUrl(location);
+                redirectRequest.setUrl(resolvedLocation);
+                // 目标 URL 确定后再执行 Cookie 跨源/协议降级/过期安全过滤，避免跨站 Cookie 泄漏
+                filterCookiesForRedirection(originUrl, redirectRequest);
                 redirectRequest.prevRequest = request;
                 redirectRequest.prevResponse = this;
                 return redirectRequest;
@@ -300,6 +316,53 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
             }
         }
         return null;
+    }
+
+    /**
+     * 按 RFC 3986 基于当前跳完整 URL 解析相对/协议相对/仅查询参数 {@code Location}，
+     * 规避多跳相对重定向丢端口、协议降级及 JDK 8 {@code new URL(origin, "?k=v")} 丢失末段路径问题
+     */
+    private static String resolveRedirectionLocation(final ForestURL originUrl, final String rawLocation) {
+        final String location = rawLocation.trim();
+        if (originUrl == null) {
+            return location;
+        }
+        final String lower = location.toLowerCase();
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            return location;
+        }
+        try {
+            final URL base = originUrl.toJavaURL();
+            if (location.startsWith("?")) {
+                final String baseStr = base.toExternalForm();
+                final int hashIdx = baseStr.indexOf('#');
+                final String withoutFrag = hashIdx >= 0 ? baseStr.substring(0, hashIdx) : baseStr;
+                final int queryIdx = withoutFrag.indexOf('?');
+                final String basePathPart = queryIdx >= 0 ? withoutFrag.substring(0, queryIdx) : withoutFrag;
+                return basePathPart + location;
+            }
+            if (location.startsWith("#")) {
+                final String baseStr = base.toExternalForm();
+                final int hashIdx = baseStr.indexOf('#');
+                final String withoutFrag = hashIdx >= 0 ? baseStr.substring(0, hashIdx) : baseStr;
+                return withoutFrag + location;
+            }
+            return new URL(base, location).toExternalForm();
+        } catch (MalformedURLException ignored) {
+            return location;
+        }
+    }
+
+    private static void filterCookiesForRedirection(final ForestURL originUrl, final ForestRequest<?> redirectRequest) {
+        if (redirectRequest == null) {
+            return;
+        }
+        final ForestHeaderMap targetHeaders = redirectRequest.getHeaders();
+        if (targetHeaders == null || targetHeaders.isEmpty()) {
+            return;
+        }
+        final ForestURL targetUrl = redirectRequest.url();
+        targetHeaders.filterCookiesForRedirect(originUrl, targetUrl);
     }
 
     /**
@@ -473,6 +536,16 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
      */
     @Override
     public Optional<T> getResultOpt() {
+        // 若结果转换阶段已记录失败且未显式覆盖结果，直接重抛转换异常，避免流关闭后静默返空或二次解析退回 String
+        if (result == null && resultConversionException != null) {
+            if (resultConversionException instanceof RuntimeException) {
+                throw (RuntimeException) resultConversionException;
+            }
+            if (resultConversionException instanceof Error) {
+                throw (Error) resultConversionException;
+            }
+            throw new ForestRuntimeException(resultConversionException);
+        }
         if (result == null && isReceivedResponseData()) {
             Type type = request.getLifeCycleHandler().getResultType();
             if (type == null) {
@@ -486,17 +559,24 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
             } else {
                 final Class<?> clazz = ReflectUtils.toClass(type);
                 if (Optional.class.isAssignableFrom(clazz) || ForestResponse.class.isAssignableFrom(clazz)) {
-                    Type argType = ReflectUtils.getGenericArgument(clazz);
+                    // 必须传入保留泛型实参的 type 而非已擦除的 clazz，修复 ForestResponse<T>/Optional<T> 恒退化为 String 的问题
+                    Type argType = ReflectUtils.getGenericArgument(type);
                     if (argType == null) {
                         argType = String.class;
                     }
                     result = Optional.ofNullable(get(argType));
                 } else if (Res.class.isAssignableFrom(clazz)) {
                     final ParameterizedType parameterizedType = ReflectUtils.toParameterizedType(type);
-                    final Type[] typeArray = parameterizedType.getActualTypeArguments();
-                    if (typeArray.length > 0) {
-                        final Type argType = typeArray[0];
-                        result = Optional.ofNullable((T) get(argType));
+                    if (parameterizedType != null) {
+                        final Type[] typeArray = parameterizedType.getActualTypeArguments();
+                        if (typeArray.length > 0) {
+                            final Type argType = typeArray[0];
+                            result = Optional.ofNullable((T) get(argType));
+                        } else {
+                            result = Optional.ofNullable((T) get(String.class));
+                        }
+                    } else {
+                        result = Optional.ofNullable((T) get(String.class));
                     }
                 } else {
                     result = Optional.ofNullable(get(type));
@@ -541,6 +621,46 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
     }
 
     /**
+     * 是否已显式设置过响应结果（包含显式调用 {@code setResult(null)}）
+     *
+     * @return {@code true}: 已设置结果，{@code false}: 尚未设置
+     */
+    public boolean hasResult() {
+        return this.result != null;
+    }
+
+    /**
+     * 标记响应体向目标 Java 类型反序列化失败
+     * <p>直接记录转换异常并使 {@link #isSuccess()} 返回 {@code false}，不重置 {@code success} 缓存，避免重复触发自定义 {@link SuccessWhen}</p>
+     *
+     * @param exception 转换阶段抛出的异常
+     */
+    public void markResultConversionFailed(Throwable exception) {
+        if (exception != null) {
+            this.resultConversionException = exception;
+            if (this.exception == null) {
+                this.exception = exception;
+            }
+        }
+    }
+
+    /**
+     * 是否记录了结果转换失败异常
+     *
+     * @return {@code true}: 结果转换阶段已失败
+     */
+    public boolean hasResultConversionException() {
+        return this.resultConversionException != null;
+    }
+
+    /**
+     * 快速中止并关闭底层响应（失败/早退路径优先断开底层连接，避免排空未消费的大响应流）
+     */
+    public void abortAndClose() {
+        close();
+    }
+
+    /**
      * 获取请求发送过程中的异常
      *
      * @return 异常对象, {@link Throwable}类及其子类实例
@@ -570,7 +690,29 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
         if (noException()) {
             return false;
         }
-        return exception instanceof SocketTimeoutException;
+        return hasCauseOfType(exception, SocketTimeoutException.class);
+    }
+
+    /**
+     * 有界遍历异常 cause 链（最多 8 层并防自环），识别被 {@link ForestRuntimeException} 或 JSSE 包装的超时异常
+     */
+    protected static boolean hasCauseOfType(final Throwable root, final Class<?>... types) {
+        Throwable cur = root;
+        int depth = 0;
+        while (cur != null && depth < 8) {
+            for (Class<?> type : types) {
+                if (type.isInstance(cur)) {
+                    return true;
+                }
+            }
+            final Throwable next = cur.getCause();
+            if (next == cur) {
+                break;
+            }
+            cur = next;
+            depth++;
+        }
+        return false;
     }
 
     /**
@@ -691,6 +833,10 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
      */
     @Override
     public boolean isSuccess() {
+        // 结果转换阶段明确失败时直接判定为失败，不重跑 SuccessWhen
+        if (resultConversionException != null) {
+            return false;
+        }
         if (success == null) {
             if (request != null) {
                 if (request.getSuccessWhen() != null) {
@@ -906,12 +1052,11 @@ public abstract class ForestResponse<T> extends ResultGetter implements Res<T> {
             // Content-Encoding为空的情况下，自动判断字符编码
             charset = ByteEncodeUtils.getCharsetName(bytes);
         }
-        if (isGzip) {
-            try {
+        if (isGzip && !bytesDecompressed) {
+            if (GzipUtils.isGzipMagic(bytes)) {
                 return GzipUtils.decompressGzipToString(bytes, charset);
-            } catch (Throwable th) {
-                isGzip = false;
             }
+            isGzip = false;
         }
         final char[] chs = charset.toCharArray();
         if (chs.length > 2 &&

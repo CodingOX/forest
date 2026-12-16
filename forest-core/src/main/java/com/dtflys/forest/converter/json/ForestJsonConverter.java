@@ -36,6 +36,8 @@ import com.dtflys.forest.http.body.ByteArrayRequestBody;
 import com.dtflys.forest.http.body.NameValueRequestBody;
 import com.dtflys.forest.http.body.ObjectRequestBody;
 import com.dtflys.forest.http.body.StringRequestBody;
+import com.dtflys.forest.reflection.ForestVariable;
+import com.dtflys.forest.utils.ForestDataType;
 
 import java.lang.reflect.Array;
 import java.nio.charset.Charset;
@@ -97,6 +99,19 @@ public interface ForestJsonConverter extends ForestConverter<String>, ForestEnco
      */
     String getDateFormat();
 
+    /**
+     * 校验给定文本是否符合严格 JSON 语法。
+     * <p>默认返回 {@code true} 由各 JSON 反序列化器自身把关；对于默认宽松解析的实现（如 Gson），
+     * 可重写此方法在 {@code Object.class} 自动转换场景下拒绝非标准 JSON 文本（如 {@code "[INFO]"}），
+     * 同时避免在 {@code DefaultAutoConverter} 中直接静态引用可选依赖类。
+     *
+     * @param source 待校验文本
+     * @return {@code true} 表示符合严格 JSON 语法
+     */
+    default boolean isStrictValidJson(String source) {
+        return true;
+    }
+
     @Override
     default byte[] encodeRequestBody(final ForestBody body, final Charset charset, final ConvertOptions options) {
         final Charset cs = charset != null ? charset : StandardCharsets.UTF_8;
@@ -106,11 +121,18 @@ public interface ForestJsonConverter extends ForestConverter<String>, ForestEnco
             Object toJsonObj = bodyList;
             Map<String, Object> jsonMap = null;
             List<Object> jsonArray = null;
-            if (bodyList.size() == 1 && (
-                    bodyList.get(0) instanceof StringRequestBody ||
-                    bodyList.get(0) instanceof BinaryRequestBody
-            )) {
-                return bodyList.get(0).getByteArray();
+            if (bodyList.size() == 1) {
+                final ForestRequestBody single = bodyList.get(0);
+                if (single instanceof StringRequestBody) {
+                    // 按请求的显式字符集（如 Content-Type 中声明的 GBK）编码文本请求体，避免 StringRequestBody.getByteArray() 回退 JVM 默认编码
+                    final String contentStr = ((StringRequestBody) single).getContent();
+                    return contentStr == null ? new byte[0] : contentStr.getBytes(cs);
+                }
+                if (single instanceof BinaryRequestBody
+                        || (single != null && single.getDefaultBodyType() == ForestDataType.BINARY)) {
+                    final byte[] bytes = single.getByteArray();
+                    return bytes != null ? bytes : new byte[0];
+                }
             }
             for (final ForestRequestBody bodyItem : bodyList) {
                 if (bodyItem instanceof NameValueRequestBody) {
@@ -131,6 +153,9 @@ public interface ForestJsonConverter extends ForestConverter<String>, ForestEnco
                         if (options.shouldIgnore(value)) {
                             continue;
                         }
+                    } else if (value instanceof ForestVariable) {
+                        // options 为空时亦须解包 ConstantVariable / ForestVariable，防止把包装对象序列化进 JSON
+                        value = ForestVariable.getValue((ForestVariable) value, request);
                     }
                     jsonMap.put(name, value);
                 } else if (bodyItem instanceof StringRequestBody) {

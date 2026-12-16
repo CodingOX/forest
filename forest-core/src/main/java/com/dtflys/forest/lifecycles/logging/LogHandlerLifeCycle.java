@@ -29,18 +29,11 @@ public class LogHandlerLifeCycle implements MethodAnnotationLifeCycle<LogHandler
             metaRequest.setLogConfiguration(logConfiguration);
         }
         Class<? extends ForestLogHandler> logHandlerClass = annotation.value();
-        ForestLogHandler logHandler = null;
-        try {
-            logHandler = logHandlerClass.newInstance();
-        } catch (InstantiationException e) {
-            throw new ForestRuntimeException(e);
-        } catch (IllegalAccessException e) {
-            throw new ForestRuntimeException(e);
-        }
-        if (logHandler != null) {
-            logConfiguration.setLogHandler(logHandler);
-        } else {
-            logConfiguration.setLogHandler(configuration.getLogHandler());
+        // 与类级 BaseLogHandlerLifeCycle 对齐：记录处理器类型与配置，推迟至首次 getLogHandler() 时再经由 DI 容器解析
+        logConfiguration.setConfiguration(configuration);
+        if (logHandlerClass != null) {
+            logConfiguration.setLogHandlerClass(logHandlerClass);
+            logConfiguration.setLogHandler(null);
         }
     }
 

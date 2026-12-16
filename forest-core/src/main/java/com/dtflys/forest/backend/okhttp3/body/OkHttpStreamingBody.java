@@ -1,11 +1,13 @@
 package com.dtflys.forest.backend.okhttp3.body;
 
+import com.dtflys.forest.http.ForestRequest;
 import okhttp3.MediaType;
 import okhttp3.RequestBody;
 import okio.BufferedSink;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * OkHttp 流式请求体：以固定 8KB 缓冲区从 InputStream 分块写入 BufferedSink，
@@ -18,11 +20,24 @@ public class OkHttpStreamingBody extends RequestBody {
     private final MediaType contentType;
     private final InputStream inputStream;
     private final long contentLength;
+    private final ForestRequest request;
+    private final boolean repeatable;
+    private final AtomicBoolean consumed = new AtomicBoolean(false);
 
     public OkHttpStreamingBody(MediaType contentType, InputStream inputStream, long contentLength) {
+        this(contentType, inputStream, contentLength, null, false);
+    }
+
+    public OkHttpStreamingBody(MediaType contentType,
+                               InputStream inputStream,
+                               long contentLength,
+                               ForestRequest request,
+                               boolean repeatable) {
         this.contentType = contentType;
         this.inputStream = inputStream;
         this.contentLength = contentLength;
+        this.request = request;
+        this.repeatable = repeatable;
     }
 
     @Override
@@ -43,6 +58,13 @@ public class OkHttpStreamingBody extends RequestBody {
 
     @Override
     public void writeTo(BufferedSink sink) throws IOException {
+        if (!consumed.compareAndSet(false, true)) {
+            throw new IOException("One-shot streaming request body has already been consumed");
+        }
+        if (request != null && !repeatable) {
+            // 一旦不可重放流开始写入线缆，即锁定 Forest 重试护栏禁止二次发送
+            request.setOneShotBodyConsumed(true);
+        }
         if (inputStream == null) {
             return;
         }

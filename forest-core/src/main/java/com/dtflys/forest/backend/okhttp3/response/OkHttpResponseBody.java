@@ -45,6 +45,10 @@ public class OkHttpResponseBody extends ResponseBody {
 
     @Override
     public BufferedSource source() {
+        // 非下载上传请求已由请求体上报上传进度，响应侧直接透传原始流，防止空 200 响应追加 0/0 覆盖上传完成态
+        if (request != null && request.isUploadProgressEnabled() && !request.isDownloadFile()) {
+            return responseBody.source();
+        }
         if (bufferedSource == null) {
             bufferedSource = Okio.buffer(source(responseBody.source()));
         }
@@ -84,13 +88,26 @@ public class OkHttpResponseBody extends ResponseBody {
                 }
                 progress.setBegin(isBegin[0]);
                 if (totalLength >= 0) {
-                    final long currReadBytes = bytesRead != -1 ? bytesRead : 0;
-                    readBytes += currReadBytes;
+                    if (bytesRead == -1) {
+                        // 仅空文件（totalLength == 0）在首次 EOF 触发完成；已知正长度提前 EOF 绝不误报完成
+                        if (totalLength == 0L && !progress.isDone()) {
+                            progress.setCurrentBytes(0L);
+                            progress.setDone(true);
+                            handler.handleProgress(request, progress);
+                        }
+                        return bytesRead;
+                    }
+                    readBytes += bytesRead;
                     progress.setCurrentBytes(readBytes);
-                    currentStep += currReadBytes;
-                    if (readBytes == totalLength) {
+                    currentStep += bytesRead;
+                    if (readBytes >= totalLength) {
                         // progress is done
                         progress.setDone(true);
+                        handler.handleProgress(request, progress);
+                    } else if (progressStep <= 0) {
+                        // 非正步长防御：与 HttpClient 保持一致，避免 while 死循环
+                        currentStep = 0L;
+                        progress.setDone(false);
                         handler.handleProgress(request, progress);
                     } else {
                         while (currentStep >= progressStep) {
@@ -98,6 +115,7 @@ public class OkHttpResponseBody extends ResponseBody {
                             progress.setDone(false);
                             // invoke progress listener
                             handler.handleProgress(request, progress);
+                            progress.setBegin(false);
                         }
                     }
                 }

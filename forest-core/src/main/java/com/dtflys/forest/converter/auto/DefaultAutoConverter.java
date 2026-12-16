@@ -3,6 +3,7 @@ package com.dtflys.forest.converter.auto;
 import com.dtflys.forest.config.ForestConfiguration;
 import com.dtflys.forest.converter.ForestConverter;
 import com.dtflys.forest.converter.ForestEncoder;
+import com.dtflys.forest.converter.json.ForestJsonConverter;
 import com.dtflys.forest.converter.protobuf.ForestProtobufConverterManager;
 import com.dtflys.forest.exceptions.ForestConvertException;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
@@ -33,6 +34,9 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
 
     private <T> T tryConvert(final Object source, final Type targetType, final ForestDataType dataType) {
         ForestConverter converter = configuration.getConverterMap().get(dataType);
+        if (dataType == ForestDataType.JSON) {
+            configuration.checkDefaultJsonConverterMultiImplWarning();
+        }
         return (T) converter.convertToJavaObject(source, targetType);
     }
 
@@ -79,55 +83,17 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
                 || src instanceof byte[]
                 || src instanceof File) {
             if (canReadAsBinary(targetType)) {
+                // 目标为 InputStream / byte[] / File 时直接委派 BINARY 转换器（返回 InputStream 时不缓冲也不关闭）
                 return tryConvert(src, targetType, ForestDataType.BINARY);
             }
             if (protobufConverterManager.isProtobufMessageType(targetType)) {
+                if (src instanceof InputStream) {
+                    // 走 InputStream 重载直连 Protobuf parser，避免 ForestConverter<byte[]> 桥接方法强转 ClassCastException
+                    return tryConvert((InputStream) src, targetType, ForestDataType.PROTOBUF, charset);
+                }
                 return tryConvert(src, targetType, ForestDataType.PROTOBUF);
             }
-            if (src instanceof InputStream) {
-                try (InputStream in = (InputStream) src) {
-                    char ch = (char) in.read();
-                    while (ch == '\n' || ch == '\r' || ch == '\t' || ch == ' ') {
-                        ch = (char) in.read();
-                    }
-                    final AutoConverterSourceInputStream autoConverterSourceInputStream = new AutoConverterSourceInputStream((byte) ch, in);
-                    T result = null;
-                    if (ch == '{' || ch == '[') {
-                        result = tryConvert(autoConverterSourceInputStream, targetType, ForestDataType.JSON, charset);
-                    } else if (ch == '<') {
-                        result = tryConvert(autoConverterSourceInputStream, targetType, ForestDataType.XML, charset);
-                    } else if (Character.isDigit(ch)) {
-                        try {
-                            result = tryConvert(autoConverterSourceInputStream, targetType, ForestDataType.JSON, charset);
-                        } catch (Throwable th) {
-                            result = tryConvert(src, targetType, ForestDataType.TEXT);
-                        }
-                    } else {
-                        final Object ret = tryConvert(src, targetType, ForestDataType.TEXT);
-                        final String str = String.valueOf(ret);
-                        final String trimmedStr = str.trim();
-                        final Class clazz = ReflectUtils.toClass(targetType);
-                        if ("true".equalsIgnoreCase(trimmedStr)) {
-                            if (boolean.class.isAssignableFrom(clazz) || Boolean.class.isAssignableFrom(clazz)) {
-                                result = (T) Boolean.TRUE;
-                            } else {
-                                result = tryConvert(trimmedStr, targetType, ForestDataType.TEXT);
-                            }
-                        } else if ("false".equalsIgnoreCase(trimmedStr)) {
-                            if (boolean.class.isAssignableFrom(clazz) || Boolean.class.isAssignableFrom(clazz)) {
-                                result = (T) Boolean.FALSE;
-                            } else {
-                                result = tryConvert(trimmedStr, targetType, ForestDataType.TEXT);
-                            }
-                        } else if (clazz.isAssignableFrom(ret.getClass())) {
-                            result = (T) ret;
-                        }
-                    }
-                    return result;
-                } catch (IOException e) {
-                    throw new ForestRuntimeException(e);
-                }
-            }
+            // 其余有限文本/JSON/XML 场景统一按显式字符集读取为字符串并汇聚至下方单一路径，避免流重读与 Gson charset==null NPE
             src = readAsString(src, charset);
         }
         T result = null;
@@ -137,10 +103,29 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
             if (CharSequence.class.isAssignableFrom(clazz)) {
                 return (T) str;
             }
+            final String trimmedStr = str.trim();
             if (Object.class.equals(clazz)) {
+                // Object.class 仅在首尾闭合为 JSON 对象/数组且通过严格 JSON 语法校验时尝试反序列化，
+                // 其余情况（空串、HTML/XML、纯文本或非法 JSON）安全回退原字符串
+                if (trimmedStr.length() >= 2
+                        && ((trimmedStr.charAt(0) == '{' && trimmedStr.endsWith("}"))
+                        || (trimmedStr.charAt(0) == '[' && trimmedStr.endsWith("]")))) {
+                    final ForestConverter jsonConverter = configuration.getConverterMap().get(ForestDataType.JSON);
+                    if (jsonConverter != null) {
+                        configuration.checkDefaultJsonConverterMultiImplWarning();
+                    }
+                    if (jsonConverter != null
+                            && (!(jsonConverter instanceof ForestJsonConverter)
+                            || ((ForestJsonConverter) jsonConverter).isStrictValidJson(trimmedStr))) {
+                        try {
+                            return (T) jsonConverter.convertToJavaObject(trimmedStr, targetType);
+                        } catch (Exception ignored) {
+                            return (T) str;
+                        }
+                    }
+                }
                 return (T) str;
             }
-            final String trimmedStr = str.trim();
             if (trimmedStr.length() == 0) {
                 if (CharSequence.class.isAssignableFrom(clazz)) {
                     return tryConvert(str, targetType, ForestDataType.TEXT);
@@ -157,6 +142,9 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
                     try {
                         result = tryConvert(trimmedStr, targetType, ForestDataType.JSON);
                     } catch (Throwable th) {
+                        if (th instanceof Error) {
+                            throw (Error) th;
+                        }
                         result = tryConvert(src, targetType, ForestDataType.TEXT);
                     }
                 } else if ("true".equalsIgnoreCase(trimmedStr)) {
@@ -175,6 +163,9 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
                     result = tryConvert(src, targetType, ForestDataType.TEXT);
                 }
             } catch (Throwable th) {
+                if (th instanceof Error) {
+                    throw (Error) th;
+                }
                 throw new ForestConvertException(this, th);
             }
         }
@@ -188,6 +179,16 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
 
     @Override
     public <T> T convertToJavaObject(byte[] source, Type targetType, Charset charset) {
+        return convertToJavaObject((Object) source, targetType, charset);
+    }
+
+    @Override
+    public <T> T convertToJavaObject(InputStream source, Class<T> targetType, Charset charset) {
+        return convertToJavaObject((Object) source, (Type) targetType, charset);
+    }
+
+    @Override
+    public <T> T convertToJavaObject(InputStream source, Type targetType, Charset charset) {
         return convertToJavaObject((Object) source, targetType, charset);
     }
 
@@ -240,9 +241,10 @@ public class DefaultAutoConverter implements ForestConverter<Object> {
     }
 
     private String inputStreamToString(InputStream inputStream, Charset charset) {
-        try {
+        // 消费输入流转为字符串后主动关闭流，保留原 try-with-resources 关闭归属（与 ResultHandler 幂等关闭兼容）
+        try (InputStream in = inputStream) {
             final Charset effectiveCharset = charset != null ? charset : StandardCharsets.UTF_8;
-            return IOUtils.toString(inputStream, effectiveCharset);
+            return IOUtils.toString(in, effectiveCharset);
         } catch (IOException e) {
             throw new ForestRuntimeException(e);
         }

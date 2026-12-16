@@ -468,8 +468,17 @@ public class ForestCookie implements Cloneable, Serializable {
      * @return  {@code true}: 匹配, {@code false}: 不匹配
      */
     public boolean matchDomain(String domain) {
+        if (this.domain == null) {
+            return true;
+        }
+        if (domain == null) {
+            return false;
+        }
+        if (this.hostOnly) {
+            // Host-Only Cookie 仅允许精确匹配主机名，防止重定向到子域时泄漏
+            return this.domain.equalsIgnoreCase(domain);
+        }
         return URLUtils.matchDomain(domain, this.domain);
-        // return matchDomain(this.hostOnly, this.domain, domain);
     }
 
 

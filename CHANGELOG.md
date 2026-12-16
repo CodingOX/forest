@@ -12,7 +12,7 @@
 
 ---
 
-## [1.9.0] - 2026-12-15
+## [1.9.0] - 2026-12-16
 
 ### Breaking / Compatibility Notes
 - **OkHttp 最低版本基线由 `3.x` 提升至 `4.x`（推荐 `4.12.1`）**：`OkHttp3BodyBuilder` / `OkHttpStreamingBody` / `OkHttp3Executor` 已全面迁移至 OkHttp 4 API。若下游工程使用 **Spring Boot ≤ 2.6** 或自行锁定 `okhttp:3.x`（如 `3.14.9`），使用 `okhttp3` 后端将在运行期抛出 `NoSuchMethodError`；请升级至 **Spring Boot 2.7+ / OkHttp 4.x+**，或在 `forest.backend=httpclient` 下排除 `okhttp` 依赖。
@@ -43,6 +43,14 @@
   - 扩展 `.github/workflows/ci.yml` 为 `core-offline-tests` 与 `ecosystem-offline-tests` 双并行 Job，覆盖 `forest-core` 全量离线测试与 `forest-jaxb`/`forest-jakarta-xml`/`forest-reactor`/`forest-spring`/`forest-spring-boot-test`/`forest-spring-boot3-test`/`forest-solon-plugin` 离线套件。
 - **新增高性价比核心单元测试套件（`forest-core` / `forest-spring` / `forest-spring-boot3-test`）**
   - `TestBackendContract`（42 用例）、`TestSSEProtocolEdgeCases`（30 用例）、`TestConcurrencySafety`（4 用例）、`TestOkHttp4Compatibility`、`TestIssue5Fixes`、`TestAsyncMdcPropagation`、`TestRelease190UpstreamFixes`、`ClientFactoryBeanRoleTest`、`TestForestScannerRegisterIsolation`。
+- **支持 `Interceptor#getOrder()` 向后兼容默认排序与快照安全遍历（#36，上游 #ID76U8 / #I673RM）**
+  - `Interceptor` 新增 `default int getOrder()`，全局 / 基类 / 方法级与拦截器链按 `@Order` / `getOrder()` 稳定排序，内部改用快照遍历保障并发修改安全。
+- **支持 `@HTTPProxy(enabled)` 动态开关与 `@OAuth2` 复用业务配置和代理（#37，上游 #I57HTQ / #I8QP56）**
+  - `@HTTPProxy` 支持基于模板渲染的 `enabled` 条件启停；`@OAuth2` 复用当前业务请求的 `ForestConfiguration`、相对 `tokenUri` 与代理（新增 `inheritProxy` 选项），并增加同步重入保护。
+- **支持 Spring Boot `forest.enabled` / `forest.scan-enabled` 开关、`ForestConfigurationCustomizer` 扩展点与多 JSON 实现冲突告警（#38，上游 #ID2QAI / #I7XA84 / #ICYE4I）**
+  - Boot 2 / Boot 3 自动装配新增 `forest.enabled` 与 `forest.scan-enabled`（`@ForestScan` 同步感知 `forest.enabled=false`）；新增 `@FunctionalInterface ForestConfigurationCustomizer` 与双锚点按 `@Order` 回调监听器；`JSONConverterSelector` 在默认探测命中多个 JSON 库并实际使用时输出一次性 `WARN`。
+- **扩展 `ForestCookieStorage` 请求级默认重载支持多租户 Cookie 隔离（#39，上游 #ICVRS2）**
+  - 新增 `load(ForestRequest, ForestURL, ForestCookies)`、`load(ForestRequest, ForestURL)` 与 `save(ForestRequest, ForestCookies)` 默认方法并保留 `ForestCookies.strict(false)` 状态，`MethodLifeCycleHandler` 统一透传 `ForestRequest`。
 
 ### Fixed
 - **修复 OkHttp 后端以流式 `@DataFile` 上传大文件引发 OOM 的缺陷（#19，上游 Gitee #ID5HFP）**
@@ -91,6 +99,19 @@
   - 修复 `HttpclientBodyBuilder` 在仅上传单文件（无其他普通表单字段）时未设置 `HttpMultipartMode.RFC6532` 与字符集、回退 `STRICT/US-ASCII` 导致中文文件名变 `????` 乱码的问题。
   - 修复 `ForestRequest.addFile(String, File, String, String)` 与 `HttpclientMultipartCommonBody` 构造函数忽略自定义 `filename` 参数的问题。
   - 新增双后端端到端回归测试 `TestChineseFilenameUpload` 并纳入 GitHub Actions CI 门禁。
+- **修复异常处理与泛型反序列化链路（#23）**：消除 `MethodLifeCycleHandler` 错误分支吞没主异常、补齐 `ForestResponse<T>` 泛型擦除恢复（`getResultOpt`）、反序列化异常静默回退 `String` 及异步 `OnError` 未捕获异常丢失。
+- **修复 `@DownloadFile` 在 HttpClient 后端的内存全量缓冲 OOM 缺陷（#24）**：改为流式消费响应实体，避免大文件下载触发堆溢出。
+- **修复 `FixedRequestPool` 并发计数泄漏与 HttpClient 重试死锁（#25）**：确保异常/取消路径成对调用 `finish()`、清理中断等待节点、修复 `ForestCache` 整秒 `Duration` TTL 计算错误。
+- **修复 `@DecompressGzip` 双后端条件反转与非 `String` 解压缺失（#26）**。
+- **修复重定向 Cookie 丢失与 `ForestProxy` 自定义 Header 问题（#27）**：为 `ForestCookieHeader` 补齐 `clone()`，修复代理隧道注入与空用户名 NPE。
+- **修复 HttpClient `SocketConfig.soTimeout` 缺失导致 TLS/代理握手无限阻塞、`ForestRequest.clone()` 漏拷超时及 OkHttp3 `timeout=-1` 崩溃（#28）**。
+- **修复 `List<MultipartFile>` 上传 NPE、Multipart `boundary`/空表单残留边界、二进制直传缺 `OnProgress` 及 OkHttp `form-data` 日志缺失（#29）**。
+- **修复组合注解 `@BaseRequest` / `@BaseLifeCycle` 元注解递归失效、`@OverrideAttribute` 映射与 `ReflectUtils` 反射开销（#30）**。
+- **修复 `ContentType.isStream()` 误判 `application/stream+json`、参数解析崩溃、`DefaultAutoConverter` 对 `Object.class` JSON 跳过及隐藏死循环（#31）**。
+- **修复 XML/Text 编码器破坏 `BinaryRequestBody`（`byte[]`）与 Fastjson 1 序列化 Java `record` 为 `{}`（#32）**。
+- **修复 URL 模板 query 末尾 `&` 丢失、`@Address` 端口覆盖/重置失效及 `@JSONBody String` 误按模板解析异常（#33）**。
+- **修复 `ConverterBeanListener` 注册过晚、YAML `ForestJacksonConverter` 漏 `break` 覆盖 Spring `ObjectMapper` 与未自动注册 JSR310（#34）**。
+- **修复自定义 `ForestLogHandler` 在 Spring/Solon/`@LogHandler` 绕过 DI 与 `DefaultFormConvertor` 子类无参构造缺失问题（#35）**。
 
 ### Changed
 - **从 `forest-core` 移除冗余的 `cn.hutool:hutool-cache` 依赖（#2）**

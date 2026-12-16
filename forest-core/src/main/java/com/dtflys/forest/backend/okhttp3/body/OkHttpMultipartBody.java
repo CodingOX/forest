@@ -24,13 +24,7 @@ public class OkHttpMultipartBody extends RequestBody {
 
     private long contentLength = -1;
 
-    private long writtenBytes;
-
-    private BufferedSink bufferedSink;
-
     private final long progressStep;
-
-    private long currentStep = 0;
 
     public OkHttpMultipartBody(ForestRequest request, RequestBody requestBody, LifeCycleHandler handler) {
         this.request = request;
@@ -45,6 +39,12 @@ public class OkHttpMultipartBody extends RequestBody {
     }
 
     @Override
+    public boolean isOneShot() {
+        // 透传内层请求体的一次性语义（如 OkHttpStreamingBody），避免重试链路误判可重放
+        return requestBody.isOneShot();
+    }
+
+    @Override
     public long contentLength() {
         if (contentLength < 0) {
             try {
@@ -56,60 +56,60 @@ public class OkHttpMultipartBody extends RequestBody {
         return contentLength;
     }
 
-    private ForwardingSink getSink(BufferedSink sink) {
-        final OkHttpMultipartBody self = this;
-        final AtomicReference<ForestProgress> progressReference = new AtomicReference<>(null);
-        final Boolean[] isBegin = {null};
+    @Override
+    public void writeTo(BufferedSink sink) throws IOException {
+        if (handler == null || sink instanceof Buffer) {
+            requestBody.writeTo(sink);
+            sink.flush();
+            return;
+        }
+        final long totalLength = contentLength();
+        final ForestProgress progress = new ForestProgress(request, totalLength);
+        // 每次 writeTo 均使用局部状态，防止重试或重复写入残留旧计数
+        final long[] writtenBytes = {0L};
+        final long[] currentStep = {0L};
+        final boolean[] begun = {false};
         final ForwardingSink forwardingSink = new ForwardingSink(sink) {
             @Override
             public void write(Buffer source, long byteCount) throws IOException {
-                if (isBegin[0] == null) {
-                    isBegin[0] = true;
-                } else {
-                    isBegin[0] = false;
+                // 先执行底层写入，确认未抛异常后再累加进度
+                super.write(source, byteCount);
+                if (byteCount <= 0) {
+                    return;
                 }
-
-                // increment current length of written bytes
-                self.writtenBytes += byteCount;
-                final long totalLength = self.contentLength();
-                final ForestProgress progress = Optional.ofNullable(progressReference.get())
-                        .orElseGet(() -> {
-                            final ForestProgress prg = new ForestProgress(self.request, totalLength);
-                            progressReference.set(prg);
-                            return prg;
-                        });
-                progress.setBegin(isBegin[0]);
-                progress.setCurrentBytes(self.writtenBytes);
-                if (totalLength >= 0) {
-                    self.currentStep += byteCount;
-                    if (self.writtenBytes == totalLength) {
-                        // progress is done
-                        progress.setDone(true);
-                        self.handler.handleProgress(self.request, progress);
+                writtenBytes[0] += byteCount;
+                currentStep[0] += byteCount;
+                // 已知长度时末段交由 flush() 成功后发送 done=true；未知长度（<0）按步长持续发送中间进度
+                if (totalLength < 0 || writtenBytes[0] < totalLength) {
+                    if (progressStep <= 0) {
+                        currentStep[0] = 0L;
+                        progress.setBegin(!begun[0]);
+                        begun[0] = true;
+                        progress.setCurrentBytes(writtenBytes[0]);
+                        progress.setDone(false);
+                        handler.handleProgress(request, progress);
                     } else {
-                        while (self.currentStep >= self.progressStep) {
-                            self.currentStep = self.currentStep - self.progressStep;
+                        while (currentStep[0] >= progressStep) {
+                            currentStep[0] -= progressStep;
+                            progress.setBegin(!begun[0]);
+                            begun[0] = true;
+                            progress.setCurrentBytes(writtenBytes[0]);
                             progress.setDone(false);
-                            // invoke progress listener
-                            self.handler.handleProgress(self.request, progress);
+                            handler.handleProgress(request, progress);
                         }
                     }
                 }
-                super.write(source, byteCount);
             }
         };
-        return forwardingSink;
-    }
-
-    @Override
-    public void writeTo(BufferedSink sink) throws IOException {
-        if (bufferedSink == null) {
-            final ForwardingSink forwardingSink = getSink(sink);
-            // transfer to buffered sink
-            bufferedSink = Okio.buffer(forwardingSink);
-        }
-        // write to buffered sink
+        final BufferedSink bufferedSink = Okio.buffer(forwardingSink);
         requestBody.writeTo(bufferedSink);
         bufferedSink.flush();
+        // 仅在全部数据写完并 flush 成功后触发唯一一次 done=true 完成回调（涵盖 0 字节体与未知长度流）
+        if ((totalLength >= 0 && writtenBytes[0] == totalLength) || totalLength < 0) {
+            progress.setBegin(!begun[0]);
+            progress.setCurrentBytes(writtenBytes[0]);
+            progress.setDone(true);
+            handler.handleProgress(request, progress);
+        }
     }
 }

@@ -7,6 +7,7 @@ import com.dtflys.forest.backend.okhttp3.body.OkHttp3BodyBuilder;
 import com.dtflys.forest.backend.okhttp3.logging.OkHttp3LogBodyMessage;
 import com.dtflys.forest.backend.url.QueryableURLBuilder;
 import com.dtflys.forest.backend.url.URLBuilder;
+import com.dtflys.forest.exceptions.ForestAbortException;
 import com.dtflys.forest.exceptions.ForestRetryException;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.http.ForestHeader;
@@ -14,6 +15,7 @@ import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.ForestRequestType;
 import com.dtflys.forest.http.ForestResponse;
 import com.dtflys.forest.http.ForestResponseFactory;
+import com.dtflys.forest.lifecycles.file.DownloadLifeCycle;
 import com.dtflys.forest.logging.LogBodyMessage;
 import com.dtflys.forest.logging.LogConfiguration;
 import com.dtflys.forest.logging.ForestLogHandler;
@@ -21,7 +23,12 @@ import com.dtflys.forest.logging.LogHeaderMessage;
 import com.dtflys.forest.logging.RequestLogMessage;
 import com.dtflys.forest.logging.RequestProxyLogMessage;
 import com.dtflys.forest.logging.ResponseLogMessage;
+import com.dtflys.forest.pool.FixedRequestPool;
+import com.dtflys.forest.reflection.MethodLifeCycleHandler;
 import com.dtflys.forest.utils.ForestCache;
+import com.dtflys.forest.utils.ForestDataType;
+import com.dtflys.forest.utils.GzipUtils;
+import com.dtflys.forest.utils.ReflectUtils;
 import com.dtflys.forest.utils.RequestNameValue;
 import com.dtflys.forest.utils.StringUtils;
 import com.dtflys.forest.backend.okhttp3.conn.OkHttp3ConnectionManager;
@@ -194,102 +201,196 @@ public class OkHttp3Executor implements HttpExecutor {
     protected void prepareMethodAndBody(Request.Builder builder, final LifeCycleHandler lifeCycleHandler) {
         ForestRequestType type = request.getType() == null ? ForestRequestType.GET : request.getType();
         if (type.isNeedBody()) {
-            if (request.body().isEmpty()) {
+            final boolean isExplicitMultipart = request.bodyType() == ForestDataType.MULTIPART
+                    || request.mineContentType().isMultipart();
+            if (request.body().isEmpty() && !isExplicitMultipart) {
+                request.setUploadProgressEnabled(false);
                 builder.method(type.name(), EMPTY_REQUEST_BODY);
             } else {
                 BODY_BUILDER.buildBody(builder, request, lifeCycleHandler);
             }
         } else {
+            request.setUploadProgressEnabled(false);
             builder.method(type.getName(), null);
         }
     }
 
-    public void execute(final LifeCycleHandler lifeCycleHandler, int retryCount) {
-        final OkHttpClient okHttpClient = getClient(request, lifeCycleHandler);
-        final URLBuilder urlBuilder = URL_BUILDER;
-        final String url = urlBuilder.buildUrl(request);
-        final Request.Builder builder = new Request.Builder().url(url);
-        prepareMethodAndBody(builder, lifeCycleHandler);
-        prepareHeaders(builder);
-        final Request okRequest = builder.build();
-        call = okHttpClient.newCall(okRequest);
-        logRequest(retryCount, okRequest, okHttpClient);
-        final Date startDate = new Date();
-        Response okResponse = null;
-        ForestResponse response = null;
-        try {
-            request.pool().awaitRequest(request);
-            okResponse = call.execute();
-        } catch (Throwable e) {
-            response = responseFactory.createResponse(request, null, lifeCycleHandler, e, startDate);
-            if (e instanceof IOException && "Canceled".equals(e.getMessage())) {
-                lifeCycleHandler.handleCanceled(request, response);
-                return;
-            }
-            ForestRetryException retryException = new ForestRetryException(
-                    e, request, request.getMaxRetryCount(), retryCount);
-            try {
-                request.canRetry(response, retryException);
-            } catch (Throwable throwable) {
-                response = responseFactory.createResponse(request, null, lifeCycleHandler, throwable, startDate);
-                logResponse(response);
-                lifeCycleHandler.handleSyncWithException(request, response, throwable);
-                return;
-            }
-            response = responseFactory.createResponse(request, null, lifeCycleHandler, e, startDate);
-            logResponse(response);
-            execute(lifeCycleHandler, retryCount + 1);
-            return;
-        } finally {
-            request.pool().finish(request);
-            if (response == null) {
-                response = responseFactory.createResponse(request, okResponse, lifeCycleHandler, null, startDate);
-            }
-            logResponse(response);
+    /**
+     * 显式接管 OkHttp 4 {@code BridgeInterceptor} 的默认透明 GZIP 逻辑：
+     * 当用户未手写 {@code Accept-Encoding} 时，关闭解压或配置非 gzip 编码注入 {@code identity}，
+     * 开启 gzip 解压且无 {@code Range} 头时显式注入 {@code gzip}（令 OkHttp 关闭 {@code transparentGzip}，
+     * 统一交由 Forest 响应层执行 2 字节魔数分流与长度管理）。
+     */
+    private Request applyDecompressAcceptEncoding(final Request okRequest) {
+        if (okRequest.header("Accept-Encoding") != null) {
+            return okRequest;
         }
-        // 是否重试
-        ForestRetryException retryEx = request.canRetry(response);
-        if (retryEx != null && retryEx.isNeedRetry() && !retryEx.isMaxRetryCountReached()) {
-            response.close();
-            execute(lifeCycleHandler, retryCount + 1);
-            return;
+        if (!request.isDecompressResponseGzipEnabled()
+                || !GzipUtils.isGzip(request.getDecompressResponseGzipEncoding())) {
+            return okRequest.newBuilder().header("Accept-Encoding", "identity").build();
         }
-
-        // 验证响应
-        if (retryEx == null && response.isError()) {
-            retryOrDoError(response, okResponse, null, lifeCycleHandler, retryCount);
-            return;
+        if (okRequest.header("Range") == null) {
+            return okRequest.newBuilder().header("Accept-Encoding", "gzip").build();
         }
-        try {
-            okHttp3ResponseHandler.handleSync(okResponse, response);
-        } finally {
-            if (response.isAutoClosable() && !request.isReceiveStream()) {
-                response.close();
-            }
-        }
+        return okRequest;
     }
 
+    private static boolean isPoolAdmissionFailure(final Throwable th) {
+        return th instanceof ForestAbortException
+                || (th instanceof ForestRuntimeException && th.getCause() instanceof InterruptedException);
+    }
 
-    private void retryOrDoError(
-            ForestResponse response, Response okResponse,
-            OkHttp3ResponseFuture future, LifeCycleHandler lifeCycleHandler,
-            int retryCount) {
-        ForestNetworkException networkException =
-                new ForestNetworkException(okResponse.message(), okResponse.code(), response);
-        ForestRetryException retryException = new ForestRetryException(
-                networkException, request, request.getRetryCount(), retryCount);
-        try {
-            request.canRetry(response, retryException);
-        } catch (Throwable throwable) {
-            if (future != null) {
-                future.failed(new ForestNetworkException(okResponse.message(), okResponse.code(), response));
+    public void execute(final LifeCycleHandler lifeCycleHandler, int retryCount) {
+        final Class<?> declaredReturnRawClass = lifeCycleHandler != null
+                ? ReflectUtils.toClass(lifeCycleHandler.getResultType())
+                : null;
+        int currentRetryCount = retryCount;
+        // 采用迭代循环替代递归重试，每轮按新请求状态重建 Call 并在重试/重定向前释放当前池槽，杜绝单槽位死锁
+        while (true) {
+            final OkHttpClient okHttpClient = getClient(request, lifeCycleHandler);
+            final URLBuilder urlBuilder = URL_BUILDER;
+            final String url = urlBuilder.buildUrl(request);
+            final Request.Builder builder = new Request.Builder().url(url);
+            prepareMethodAndBody(builder, lifeCycleHandler);
+            prepareHeaders(builder);
+            final Request okRequest = builder.build();
+            // 先基于用户原始请求头输出日志（保持与既有日志快照及 HttpClient 后端对称），再按开关收口 OkHttp 透明 GZIP 行为
+            logRequest(currentRetryCount, okRequest, okHttpClient);
+            final Request execRequest = applyDecompressAcceptEncoding(okRequest);
+            call = okHttpClient.newCall(execRequest);
+            final Date startDate = new Date();
+
+            final FixedRequestPool.PoolSlot slot;
+            try {
+                slot = FixedRequestPool.acquireSlot(request);
+            } catch (Throwable admissionEx) {
+                // 请求池准入拒绝/排队中断属于本地流控事件，不进入网络重试策略，直接交由生命周期处理
+                final ForestResponse errorResponse = responseFactory.createResponse(request, null, lifeCycleHandler, admissionEx, startDate);
+                logResponse(errorResponse);
+                lifeCycleHandler.handleSyncWithException(request, errorResponse, admissionEx);
+                return;
             }
-            logResponse(response);
-            okHttp3ResponseHandler.handleSync(okResponse, response);
-            return;
+
+            Response okResponse = null;
+            ForestResponse response = null;
+            try {
+                try {
+                    okResponse = call.execute();
+                } finally {
+                    // 网络调用结束立即归还原池槽位，保证后续 catch 异常重试或 3xx 重定向绝不持槽重入
+                    slot.release();
+                }
+            } catch (Throwable e) {
+                if (okResponse != null) {
+                    try {
+                        okResponse.close();
+                    } catch (Throwable closeEx) {
+                        MethodLifeCycleHandler.addSuppressedSafe(e, closeEx);
+                    }
+                }
+                response = responseFactory.createResponse(request, null, lifeCycleHandler, e, startDate);
+                if (e instanceof IOException && "Canceled".equals(e.getMessage())) {
+                    logResponse(response);
+                    lifeCycleHandler.handleCanceled(request, response);
+                    return;
+                }
+                if (isPoolAdmissionFailure(e)) {
+                    logResponse(response);
+                    lifeCycleHandler.handleSyncWithException(request, response, e);
+                    return;
+                }
+                ForestRetryException retryException = new ForestRetryException(
+                        e, request, request.getMaxRetryCount(), currentRetryCount);
+                try {
+                    request.canRetry(response, retryException);
+                } catch (Throwable throwable) {
+                    response = responseFactory.createResponse(request, null, lifeCycleHandler, throwable, startDate);
+                    logResponse(response);
+                    lifeCycleHandler.handleSyncWithException(request, response, throwable);
+                    return;
+                }
+                logResponse(response);
+                currentRetryCount++;
+                continue;
+            }
+
+            // 从取得原始 okResponse 起建立每轮终态清理边界，覆盖 createResponse/log/canRetry/onRetry/handleSync 全部路径
+            Throwable primaryEx = null;
+            boolean retrying = false;
+            try {
+                response = responseFactory.createResponse(request, okResponse, lifeCycleHandler, null, startDate);
+                logResponse(response);
+
+                // 是否重试
+                ForestRetryException retryEx = request.canRetry(response);
+                if (retryEx != null && retryEx.isNeedRetry() && !retryEx.isMaxRetryCountReached()) {
+                    retrying = true;
+                    response.abortAndClose();
+                    currentRetryCount++;
+                    continue;
+                }
+
+                // 验证响应
+                if (retryEx == null && response.isError()) {
+                    ForestNetworkException networkException =
+                            new ForestNetworkException(okResponse.message(), okResponse.code(), response);
+                    ForestRetryException retryException = new ForestRetryException(
+                            networkException, request, request.getRetryCount(), currentRetryCount);
+                    boolean shouldRetryOnError = true;
+                    try {
+                        request.canRetry(response, retryException);
+                    } catch (Throwable throwable) {
+                        shouldRetryOnError = false;
+                        logResponse(response);
+                        okHttp3ResponseHandler.handleSync(okResponse, response);
+                    }
+                    if (shouldRetryOnError) {
+                        retrying = true;
+                        response.abortAndClose();
+                        currentRetryCount++;
+                        continue;
+                    }
+                    return;
+                }
+
+                okHttp3ResponseHandler.handleSync(okResponse, response);
+                return;
+            } catch (Throwable th) {
+                primaryEx = th;
+                throw th;
+            } finally {
+                if (!retrying) {
+                    if (response == null) {
+                        try {
+                            okResponse.close();
+                        } catch (Throwable closeEx) {
+                            if (primaryEx != null) {
+                                MethodLifeCycleHandler.addSuppressedSafe(primaryEx, closeEx);
+                            }
+                        }
+                    } else if (!response.isClosed()) {
+                        final boolean shouldCloseDownload = DownloadLifeCycle.shouldCloseDownloadResponse(request, declaredReturnRawClass);
+                        final boolean shouldCloseStandard = response.isAutoClosable() && !request.isReceiveStream();
+                        if (primaryEx != null) {
+                            // 任何异常退出（含尚未交付给调用方的 UnclosedResponse/下载错误）均强制关闭释放底层连接
+                            try {
+                                response.abortAndClose();
+                            } catch (Throwable closeEx) {
+                                MethodLifeCycleHandler.addSuppressedSafe(primaryEx, closeEx);
+                            }
+                        } else if (shouldCloseDownload) {
+                            if (response.isError()) {
+                                response.abortAndClose();
+                            } else {
+                                response.close();
+                            }
+                        } else if (shouldCloseStandard) {
+                            response.close();
+                        }
+                    }
+                }
+            }
         }
-        response.close();
-        execute(lifeCycleHandler, retryCount + 1);
     }
 
     @Override

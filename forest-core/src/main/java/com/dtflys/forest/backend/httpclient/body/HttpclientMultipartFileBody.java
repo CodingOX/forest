@@ -27,11 +27,7 @@ public class HttpclientMultipartFileBody extends FileBody {
 
     private long contentLength = -1;
 
-    private long writtenBytes;
-
     private final long progressStep;
-
-    private long currentStep = 0;
 
 
     public HttpclientMultipartFileBody(ForestRequest request, File file, ContentType contentType, String filename, LifeCycleHandler handler) {
@@ -46,42 +42,49 @@ public class HttpclientMultipartFileBody extends FileBody {
     @Override
     public void writeTo(OutputStream out) throws IOException {
         Args.notNull(out, "Output stream");
-        FileInputStream in = new FileInputStream(this.file);
-        if (contentLength < 0) {
-            contentLength = getContentLength();
-        }
-        ForestProgress progress = new ForestProgress(request, contentLength);
-        try {
-            byte[] tmp = new byte[4096];
-            progress.setBegin(true);
+        final long totalLength = contentLength < 0 ? (contentLength = getContentLength()) : contentLength;
+        final ForestProgress progress = new ForestProgress(request, totalLength);
+        // 每次 writeTo 使用局部进度状态，避免重试残留计数；先写后计并在 flush 成功后发送 done=true
+        long writtenBytes = 0L;
+        long currentStep = 0L;
+        boolean begun = false;
+        try (FileInputStream in = new FileInputStream(this.file)) {
+            final byte[] tmp = new byte[4096];
             int len;
-            while((len = in.read(tmp)) != -1) {
-                // increment current length of written bytes
+            while ((len = in.read(tmp)) != -1) {
+                out.write(tmp, 0, len);
+                if (len <= 0 || handler == null) {
+                    continue;
+                }
                 writtenBytes += len;
-                progress.setCurrentBytes(writtenBytes);
-                if (contentLength >= 0) {
-                    currentStep += len;
-                    if (writtenBytes == contentLength) {
-                        // progress is done
-                        progress.setDone(true);
+                currentStep += len;
+                if (totalLength < 0 || writtenBytes < totalLength) {
+                    if (progressStep <= 0) {
+                        currentStep = 0L;
+                        progress.setBegin(!begun);
+                        begun = true;
+                        progress.setCurrentBytes(writtenBytes);
+                        progress.setDone(false);
                         handler.handleProgress(request, progress);
-                        progress.setBegin(false);
                     } else {
                         while (currentStep >= progressStep) {
-                            currentStep = currentStep - progressStep;
+                            currentStep -= progressStep;
+                            progress.setBegin(!begun);
+                            begun = true;
+                            progress.setCurrentBytes(writtenBytes);
                             progress.setDone(false);
-                            // invoke progress listener
                             handler.handleProgress(request, progress);
-                            progress.setBegin(false);
                         }
                     }
                 }
-                out.write(tmp, 0, len);
             }
             out.flush();
-        } finally {
-            in.close();
+            if (handler != null && ((totalLength >= 0 && writtenBytes == totalLength) || totalLength < 0)) {
+                progress.setBegin(!begun);
+                progress.setCurrentBytes(writtenBytes);
+                progress.setDone(true);
+                handler.handleProgress(request, progress);
+            }
         }
-
     }
 }

@@ -35,6 +35,7 @@ import java.net.Proxy;
 import java.nio.charset.Charset;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -132,10 +133,9 @@ public class OkHttp3ConnectionManager implements ForestConnectionManager {
                     }
                 }
             }
-            final Integer timeout = request.getTimeout();
-            final Integer connectTimeout = TimeUtils.isNone(request.connectTimeout()) ? timeout : request.connectTimeout();
-            final Integer readTimeout = TimeUtils.isNone(request.readTimeout()) ? timeout : request.readTimeout();
-            final Integer writeTimeout = TimeUtils.isNone(request.readTimeout()) ? timeout : request.readTimeout();
+            final int connectTimeout = request.resolveConnectTimeout();
+            final int readTimeout = request.resolveReadTimeout();
+            final int writeTimeout = request.resolveWriteTimeout();
 
             final OkHttpClient.Builder builder = new OkHttpClient.Builder()
                     .connectionPool(connectionManager.pool)
@@ -154,31 +154,77 @@ public class OkHttp3ConnectionManager implements ForestConnectionManager {
                 final Proxy.Type type = proxy.getType() == ForestProxyType.SOCKS ? Proxy.Type.SOCKS : Proxy.Type.HTTP;
                 final Proxy okProxy = new Proxy(type, new InetSocketAddress(proxy.getHost(), proxy.getPort()));
                 builder.proxy(okProxy);
-                if (type == Proxy.Type.HTTP &&
-                        (StringUtils.isNotEmpty(username) || !proxy.getHeaders().isEmpty())) {
-                    builder.proxyAuthenticator((route, response) -> {
-                        final Request.Builder proxyBuilder = response.request().newBuilder();
-                        final Charset charset = StringUtils.isNotEmpty(proxy.getCharset()) ?
-                                Charset.forName(proxy.getCharset()) : null;
-
-                        final ForestHeaderMap proxyHeaders = proxy.getHeaders();
-                        if (!proxyHeaders.isEmpty()) {
-                            for (Map.Entry<String, String> entry : proxyHeaders.entrySet()) {
-                                proxyBuilder.addHeader(entry.getKey(), entry.getValue());
+                if (type == Proxy.Type.HTTP) {
+                    if (StringUtils.isNotEmpty(username) || !proxy.getHeaders().isEmpty()) {
+                        builder.proxyAuthenticator((route, response) -> {
+                            final boolean preemptive = "Preemptive Authenticate".equals(response.message())
+                                    && response.priorResponse() == null;
+                            // 防止真实 407 场景下因代理持续拒签而陷入无限重试循环
+                            if (!preemptive && response.priorResponse() != null && response.priorResponse().code() == 407) {
+                                return null;
                             }
-                        }
-                        // OkHttp 4 的 Credentials.basic 对 username/password 强制非空校验，需提前规避 null
-                        if (!proxyHeaders.containsKey("Proxy-Authorization") && StringUtils.isNotEmpty(username)) {
-                            final String safePassword = password != null ? password : "";
-                            final String credential = charset != null
-                                    ? Credentials.basic(username, safePassword, charset)
-                                    : Credentials.basic(username, safePassword);
-                            proxyBuilder.addHeader("Proxy-Authorization", credential);
-                        }
-                        proxyBuilder.removeHeader("User-Agent");
-                        proxyBuilder.removeHeader("Proxy-Connection");
-                        return proxyBuilder.build();
-                    });
+                            final Charset charset = StringUtils.isNotEmpty(proxy.getCharset()) ?
+                                    Charset.forName(proxy.getCharset()) : null;
+
+                            final Map<String, String> headersToApply = new LinkedHashMap<>();
+                            final ForestHeaderMap proxyHeaders = proxy.getHeaders();
+                            if (!proxyHeaders.isEmpty()) {
+                                for (Map.Entry<String, String> entry : proxyHeaders.entrySet()) {
+                                    if (entry.getKey() != null && entry.getValue() != null) {
+                                        headersToApply.put(entry.getKey(), entry.getValue());
+                                    }
+                                }
+                            }
+                            // OkHttp 4 的 Credentials.basic 对 username/password 强制非空校验，需提前规避 null
+                            if (!proxyHeaders.containsKey("Proxy-Authorization") && StringUtils.isNotEmpty(username)) {
+                                final String safePassword = password != null ? password : "";
+                                final String credential = charset != null
+                                        ? Credentials.basic(username, safePassword, charset)
+                                        : Credentials.basic(username, safePassword);
+                                headersToApply.put("Proxy-Authorization", credential);
+                            }
+                            if (headersToApply.isEmpty()) {
+                                return null;
+                            }
+                            if (!preemptive) {
+                                // 若本次 407 对应请求已携带完全一致的全部代理头，继续重发无意义，直接终止循环
+                                boolean allAlreadySent = true;
+                                for (Map.Entry<String, String> entry : headersToApply.entrySet()) {
+                                    if (!entry.getValue().equals(response.request().header(entry.getKey()))) {
+                                        allAlreadySent = false;
+                                        break;
+                                    }
+                                }
+                                if (allAlreadySent) {
+                                    return null;
+                                }
+                            }
+                            final Request.Builder proxyBuilder = response.request().newBuilder();
+                            for (Map.Entry<String, String> entry : headersToApply.entrySet()) {
+                                // 使用幂等 header() 覆盖，避免重发叠加重复头；同时不再无条件删除 User-Agent / Proxy-Connection
+                                proxyBuilder.header(entry.getKey(), entry.getValue());
+                            }
+                            return proxyBuilder.build();
+                        });
+                    }
+                    if (!proxy.getHeaders().isEmpty()) {
+                        // 对不返回 407 质询的普通 HTTP 代理直连请求预发送自定义代理头；HTTPS 隧道内源站请求（isHttps == true）绝不注入
+                        builder.addNetworkInterceptor(chain -> {
+                            final Request origReq = chain.request();
+                            if (chain.connection() != null
+                                    && chain.connection().route().proxy().type() == Proxy.Type.HTTP
+                                    && !origReq.isHttps()) {
+                                final Request.Builder reqBuilder = origReq.newBuilder();
+                                for (Map.Entry<String, String> entry : proxy.getHeaders().entrySet()) {
+                                    if (entry.getKey() != null && entry.getValue() != null) {
+                                        reqBuilder.header(entry.getKey(), entry.getValue());
+                                    }
+                                }
+                                return chain.proceed(reqBuilder.build());
+                            }
+                            return chain.proceed(origReq);
+                        });
+                    }
                 } else if (type == Proxy.Type.SOCKS) {
                     builder.addInterceptor(chain -> {
                         boolean hasProxyAuthenticator = false;
@@ -231,7 +277,8 @@ public class OkHttp3ConnectionManager implements ForestConnectionManager {
     public OkHttpClient getClient(ForestRequest request, LifeCycleHandler lifeCycleHandler) {
         final ForestConfiguration configuration = request.getConfiguration();
         final String key = "ok;" + request.clientKey();
-        final boolean canCacheClient = request.cacheBackendClient() && !request.isDownloadFile();
+        // 携带 onProgress 回调时会注册捕获当前 request/lifeCycleHandler 的网络拦截器，不可复用到客户端缓存
+        final boolean canCacheClient = request.cacheBackendClient() && !request.isDownloadFile() && request.getOnProgress() == null;
         if (canCacheClient) {
             final OkHttpClient cachedClient = configuration.getBackendClient(key);
             if (cachedClient != null) {

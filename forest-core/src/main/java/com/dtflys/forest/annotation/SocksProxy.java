@@ -52,4 +52,11 @@ public @interface SocksProxy {
     @OverrideAttribute
     Class<? extends HTTPProxySource> source() default HTTPProxySource.class;
 
+    /**
+     * 是否启用该正向代理（支持字面量 {@code "true"}/{@code "false"} 及 {@code ${...}} / {@code #{...}} 模板表达式），默认 {@code "true"}
+     * @return 是否启用代理表达式
+     */
+    @OverrideAttribute
+    String enabled() default "true";
+
 }

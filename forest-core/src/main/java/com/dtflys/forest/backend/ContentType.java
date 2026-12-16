@@ -8,6 +8,7 @@ import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.StandardCharsets;
 import java.nio.charset.UnsupportedCharsetException;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -76,10 +77,13 @@ public class ContentType {
                     if ("charset".equalsIgnoreCase(charsetLabel)) {
                         final String charsetValue = expr[1].trim().replace("\"", "");
                         if (StringUtils.isNotEmpty(charsetValue)) {
+                            // 保留 #5 契约：只要头中声明了 charset 即置 hasDefinedCharset=true；
+                            // 但仅在 JVM 确认合法后才写 definedCharsetName，非法 charset 安全回退至 defaultCharset 避免下游 Charset.forName 崩溃
                             this.hasDefinedCharset = true;
                             this.rawCharset = charsetValue;
                             try {
                                 this.charset = Charset.forName(charsetValue);
+                                this.definedCharsetName = charsetValue;
                             } catch (IllegalCharsetNameException | UnsupportedCharsetException ignored) {
                                 // 非法或当前 JVM 不支持的 charset 回退到 defaultCharset，避免响应解析抛异常中断
                             }
@@ -124,42 +128,42 @@ public class ContentType {
     }
 
     public boolean isApplication() {
-        return "application".equals(type);
+        return type != null && "application".equalsIgnoreCase(type);
     }
 
     public boolean isFormUrlEncoded() {
         if (subType == null) {
             return false;
         }
-        return isApplication() && subType.equals(X_WWW_FORM_URLENCODED);
+        return isApplication() && X_WWW_FORM_URLENCODED.equalsIgnoreCase(subType);
     }
 
     public boolean isJson() {
         if (subType == null) {
             return false;
         }
-        return subType.contains("json");
+        return subType.toLowerCase(Locale.ROOT).contains("json");
     }
 
     public boolean isXml() {
         if (subType == null) {
             return false;
         }
-        return subType.contains("xml");
+        return subType.toLowerCase(Locale.ROOT).contains("xml");
     }
 
     public boolean isZip() {
         if (subType == null) {
             return false;
         }
-        return subType.contains("zip");
+        return subType.toLowerCase(Locale.ROOT).contains("zip");
     }
 
     public boolean isJavaScript() {
         if (subType == null) {
             return false;
         }
-        return "javascript".equals(subType);
+        return "javascript".equalsIgnoreCase(subType);
     }
 
 
@@ -167,28 +171,32 @@ public class ContentType {
         if (subType == null) {
             return false;
         }
-        return "octet-stream".equals(subType);
+        return "octet-stream".equalsIgnoreCase(subType);
     }
 
     public boolean isOgg() {
         if (subType == null) {
             return false;
         }
-        return "ogg".equals(subType);
+        return "ogg".equalsIgnoreCase(subType);
     }
 
     public boolean isStream() {
         if (subType == null) {
             return false;
         }
-        return subType.contains("stream");
+        // application/stream+json、application/stream+xml 等结构化文本流不是二进制文件流，避免截断响应文本与连接泄漏
+        if (isJson() || isXml()) {
+            return false;
+        }
+        return subType.toLowerCase(Locale.ROOT).contains("stream");
     }
 
     public boolean isProtobuf() {
         if (subType == null) {
             return false;
         }
-        return subType.contains("protobuf");
+        return subType.toLowerCase(Locale.ROOT).contains("protobuf");
     }
 
     public boolean isBinary() {
@@ -199,35 +207,35 @@ public class ContentType {
         if (subType == null) {
             return false;
         }
-        return subType.endsWith("torrent");
+        return subType.toLowerCase(Locale.ROOT).endsWith("torrent");
     }
 
     public boolean isPdf() {
         if (subType == null) {
             return false;
         }
-        return "pdf".equals(subType);
+        return "pdf".equalsIgnoreCase(subType);
     }
 
 
     public boolean isText() {
-        return "text".equals(type);
+        return type != null && "text".equalsIgnoreCase(type);
     }
 
     public boolean isAudio() {
-        return "audio".equals(type);
+        return type != null && "audio".equalsIgnoreCase(type);
     }
 
     public boolean isImage() {
-        return "image".equals(type);
+        return type != null && "image".equalsIgnoreCase(type);
     }
 
     public boolean isMultipart() {
-        return "multipart".equals(type);
+        return type != null && "multipart".equalsIgnoreCase(type);
     }
 
     public boolean isVideo() {
-        return "video".equals(type);
+        return type != null && "video".equalsIgnoreCase(type);
     }
 
     public boolean canReadAsString() {
@@ -266,8 +274,13 @@ public class ContentType {
 
     @Override
     public String toString() {
+        if (isEmpty()) {
+            return "";
+        }
         StringBuilder builder = new StringBuilder();
-        builder.append(type);
+        if (StringUtils.isNotEmpty(type)) {
+            builder.append(type);
+        }
         if (StringUtils.isNotEmpty(subType)) {
             builder.append("/").append(subType);
         }
@@ -283,8 +296,13 @@ public class ContentType {
     }
 
     public String toStringWithoutParameters() {
+        if (isEmpty()) {
+            return "";
+        }
         StringBuilder builder = new StringBuilder();
-        builder.append(type);
+        if (StringUtils.isNotEmpty(type)) {
+            builder.append(type);
+        }
         if (StringUtils.isNotEmpty(subType)) {
             builder.append("/").append(subType);
         }

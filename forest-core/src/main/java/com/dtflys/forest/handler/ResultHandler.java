@@ -14,6 +14,7 @@ import com.dtflys.forest.http.ForestRequest;
 import com.dtflys.forest.http.ForestResponse;
 import com.dtflys.forest.http.Res;
 import com.dtflys.forest.lifecycles.file.DownloadLifeCycle;
+import com.dtflys.forest.reflection.MethodLifeCycleHandler;
 import com.dtflys.forest.utils.ForestDataType;
 import com.dtflys.forest.utils.ReflectUtils;
 
@@ -49,13 +50,15 @@ public class ResultHandler {
      * @since 1.5.27
      */
     public Object getResult(ForestRequest request, Res response, Type resultType) {
-        final Class<?> clazz = ReflectUtils.toClass(resultType);
-        return getResult(null, request, response, resultType, clazz);
+        final Type resolvedType = ReflectUtils.toType(resultType);
+        final Class<?> clazz = ReflectUtils.toClass(resolvedType);
+        return getResult(null, request, response, resolvedType, clazz);
     }
 
     public Object getResult(Optional<?> resultOpt, ForestRequest request, Res response, Type resultType) {
-        final Class<?> clazz = ReflectUtils.toClass(resultType);
-        return getResult(resultOpt, request, response, resultType, clazz);
+        final Type resolvedType = ReflectUtils.toType(resultType);
+        final Class<?> clazz = ReflectUtils.toClass(resolvedType);
+        return getResult(resultOpt, request, response, resolvedType, clazz);
     }
 
 
@@ -80,10 +83,23 @@ public class ResultHandler {
 
 
 
+    private ForestHandlerException markAndWrapConversionFailure(Throwable cause, ForestRequest request, Res response) {
+        final ForestHandlerException wrapped = cause instanceof ForestHandlerException
+                ? (ForestHandlerException) cause
+                : new ForestHandlerException(cause, request, (ForestResponse) response);
+        if (response instanceof ForestResponse) {
+            ((ForestResponse<?>) response).markResultConversionFailed(wrapped);
+        }
+        return wrapped;
+    }
+
     public Object getResult(Optional<?> resultOpt, ForestRequest request, Res response, Type resultType, Class resultClass) {
+        // 统一解包 TypeReference，保证五参核心入口直接被调用时同样保留真实泛型
+        final Type resolvedType = ReflectUtils.toType(resultType);
+        final Class<?> resolvedClass = resultClass != null ? resultClass : ReflectUtils.toClass(resolvedType);
         String optStringValue = null;
         if (resultOpt != null) {
-            if (Optional.class.isAssignableFrom(resultClass)) {
+            if (Optional.class.isAssignableFrom(resolvedClass)) {
                 return resultOpt;
             }
             final Object optValue = resultOpt.orElse(null);
@@ -91,11 +107,11 @@ public class ResultHandler {
                 return null;
             }
             final Class<?> optValueClass = optValue.getClass();
-            if (ReflectUtils.isAssignableFrom(resultClass, optValueClass)) {
+            if (ReflectUtils.isAssignableFrom(resolvedClass, optValueClass)) {
                 return optValue;
             }
-            if (Res.class.isAssignableFrom(resultClass)) {
-                final ParameterizedType parameterizedType = ReflectUtils.toParameterizedType(resultType);
+            if (Res.class.isAssignableFrom(resolvedClass)) {
+                final ParameterizedType parameterizedType = ReflectUtils.toParameterizedType(resolvedType);
                 if (parameterizedType == null) {
                     response.setResult(optValue);
                     return response;
@@ -121,23 +137,27 @@ public class ResultHandler {
         }
         if (isReceivedResponseData(response)) {
             try {
-                if (void.class.isAssignableFrom(resultClass) || Void.class.isAssignableFrom(resultClass)) {
+                if (void.class.isAssignableFrom(resolvedClass) || Void.class.isAssignableFrom(resolvedClass)) {
                     return null;
                 }
                 // 处理特殊类型
                 final ResultTypeHandlerManager resultTypeHandlerManager = request.getConfiguration().getResultTypeHandlerManager();
-                final ResultTypeHandler resultTypeHandler = resultTypeHandlerManager.matchHandler(resultClass, resultType);
+                final ResultTypeHandler resultTypeHandler = resultTypeHandlerManager.matchHandler(resolvedClass, resolvedType);
                 if (resultTypeHandler != null) {
-                    return resultTypeHandler.getResult(resultOpt, request, response, resultType, resultClass, this);
+                    return resultTypeHandler.getResult(resultOpt, request, response, resolvedType, resolvedClass, this);
                 }
                 
                 final Object attFile = request.getAttachment(DownloadLifeCycle.ATTACHMENT_NAME_FILE);
                 if (attFile != null && attFile instanceof File) {
                     final ForestConverter converter = request.getConfiguration().getConverter(ForestDataType.JSON);
-                    return converter.convertToJavaObject(attFile, resultClass);
+                    try {
+                        return converter.convertToJavaObject(attFile, resolvedType);
+                    } catch (Exception convEx) {
+                        throw markAndWrapConversionFailure(convEx, request, response);
+                    }
                 }
                 String responseText = null;
-                if (CharSequence.class.isAssignableFrom(resultClass)) {
+                if (CharSequence.class.isAssignableFrom(resolvedClass)) {
                     try {
                         responseText = optStringValue != null ? optStringValue : response.readAsString();
                     } catch (Throwable th) {
@@ -151,23 +171,21 @@ public class ResultHandler {
                         request.getLifeCycleHandler().handleError(request, (ForestResponse) response, th);
                     }
                 }
-//                if (responseText != null) {
-//                    response.setContent(responseText);
-//                }
-//                if (InputStream.class.isAssignableFrom(resultClass)) {
-//                    return response.getInputStream();
-//                }
                 final ContentType contentType = response.getContentType();
                 final ForestConverter decoder = request.getDecoder();
 
-                if (responseText != null && CharSequence.class.isAssignableFrom(resultClass)) {
+                if (responseText != null && CharSequence.class.isAssignableFrom(resolvedClass)) {
                     return responseText;
                 }
 
                 final ForestDataType dataType = request.getDataType();
                 final ForestConverter converter = decoder != null ? decoder : request.getConfiguration().getConverter(dataType);
                 if (responseText != null && contentType != null && contentType.canReadAsString()) {
-                    return converter.convertToJavaObject(responseText, resultType);
+                    try {
+                        return converter.convertToJavaObject(responseText, resolvedType);
+                    } catch (Exception convEx) {
+                        throw markAndWrapConversionFailure(convEx, request, response);
+                    }
                 }
                 Charset charset = null; 
                 String resCharset = response.getCharset();
@@ -175,19 +193,73 @@ public class ResultHandler {
                     charset = Charset.forName(resCharset);
                 }
                 if (optStringValue != null) {
-                    return converter.convertToJavaObject(optStringValue.getBytes(StandardCharsets.UTF_8), resultType, charset);
+                    try {
+                        return converter.convertToJavaObject(optStringValue.getBytes(StandardCharsets.UTF_8), resolvedType, charset);
+                    } catch (Exception convEx) {
+                        throw markAndWrapConversionFailure(convEx, request, response);
+                    }
                 }
 
-                try (InputStream inputStream = response.getInputStream()) {
-                    return converter.convertToJavaObject(inputStream, resultType, charset);
+                // 严格保障流关闭与响应关闭的异常不会覆盖主转换异常，且不发生自抑制
+                Throwable primary = null;
+                Throwable streamCloseEx = null;
+                InputStream inputStream = null;
+                try {
+                    inputStream = response.getInputStream();
+                    try {
+                        return converter.convertToJavaObject(inputStream, resolvedType, charset);
+                    } catch (Exception convEx) {
+                        primary = markAndWrapConversionFailure(convEx, request, response);
+                        throw (ForestHandlerException) primary;
+                    } catch (Throwable th) {
+                        primary = th;
+                        throw th;
+                    }
+                } catch (Throwable th) {
+                    if (primary == null) {
+                        primary = th;
+                    }
+                    throw th;
                 } finally {
-                    response.close();
+                    if (inputStream != null) {
+                        try {
+                            inputStream.close();
+                        } catch (Throwable closeEx) {
+                            if (primary != null) {
+                                MethodLifeCycleHandler.addSuppressedSafe(primary, closeEx);
+                            } else {
+                                streamCloseEx = closeEx;
+                            }
+                        }
+                    }
+                    try {
+                        response.close();
+                    } catch (Throwable closeEx) {
+                        if (primary != null) {
+                            MethodLifeCycleHandler.addSuppressedSafe(primary, closeEx);
+                        } else if (streamCloseEx != null) {
+                            MethodLifeCycleHandler.addSuppressedSafe(streamCloseEx, closeEx);
+                        } else {
+                            throw closeEx;
+                        }
+                    }
+                    if (primary == null && streamCloseEx != null) {
+                        if (streamCloseEx instanceof RuntimeException) {
+                            throw (RuntimeException) streamCloseEx;
+                        }
+                        if (streamCloseEx instanceof Error) {
+                            throw (Error) streamCloseEx;
+                        }
+                        throw new ForestHandlerException(streamCloseEx, request, (ForestResponse) response);
+                    }
                 }
+            } catch (ForestHandlerException e) {
+                throw e;
             } catch (Exception e) {
                 throw new ForestHandlerException(e, request, (ForestResponse) response);
             }
         }
-        else if (Res.class.isAssignableFrom(resultClass)) {
+        else if (Res.class.isAssignableFrom(resolvedClass)) {
             return response;
         }
         return null;

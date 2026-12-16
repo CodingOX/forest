@@ -6,6 +6,7 @@ import com.dtflys.forest.exceptions.ForestConvertException;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.http.ForestBody;
 import com.dtflys.forest.http.ForestRequestBody;
+import com.dtflys.forest.http.body.BinaryRequestBody;
 import com.dtflys.forest.http.body.ObjectRequestBody;
 import com.dtflys.forest.http.body.StringRequestBody;
 import com.dtflys.forest.utils.ForestDataType;
@@ -16,10 +17,12 @@ import jakarta.xml.bind.JAXBContext;
 import jakarta.xml.bind.JAXBException;
 import jakarta.xml.bind.Marshaller;
 import jakarta.xml.bind.Unmarshaller;
+import java.io.ByteArrayOutputStream;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.lang.reflect.Type;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -71,19 +74,77 @@ public class ForestJakartaXmlConverter implements ForestXmlConverter {
 
     }
 
+    private static final int MAX_BYTE_ARRAY_SIZE = Integer.MAX_VALUE - 8;
+
+    private static boolean isBinaryBody(final ForestRequestBody item) {
+        return item instanceof BinaryRequestBody
+                || (item != null && item.getDefaultBodyType() == ForestDataType.BINARY);
+    }
+
     @Override
     public byte[] encodeRequestBody(ForestBody body, Charset charset, ConvertOptions options) {
-        StringBuilder builder = new StringBuilder();
+        final Charset cs = charset != null ? charset : StandardCharsets.UTF_8;
+        if (body == null || body.isEmpty()) {
+            return new byte[0];
+        }
+        // 单项二进制体直接透传原始字节（支持 Content-Encoding: gzip + byte[] / InputStream 等场景）
+        if (body.size() == 1 && isBinaryBody(body.get(0))) {
+            final byte[] bytes = body.get(0).getByteArray();
+            return bytes != null ? bytes : new byte[0];
+        }
+        boolean hasBinary = false;
         for (ForestRequestBody item : body) {
-            if (item instanceof ObjectRequestBody) {
-                Object obj = ((ObjectRequestBody) item).getObject();
-                String text = encodeToString(obj);
-                builder.append(text);
-            } else if (item instanceof StringRequestBody) {
-                builder.append(((StringRequestBody) item).getContent());
+            if (isBinaryBody(item)) {
+                hasBinary = true;
+                break;
             }
         }
-        return builder.toString().getBytes(charset);
+        if (!hasBinary) {
+            StringBuilder builder = new StringBuilder();
+            for (ForestRequestBody item : body) {
+                if (item instanceof ObjectRequestBody) {
+                    Object obj = ((ObjectRequestBody) item).getObject();
+                    String text = encodeToString(obj);
+                    if (text != null) {
+                        builder.append(text);
+                    }
+                } else if (item instanceof StringRequestBody) {
+                    String content = ((StringRequestBody) item).getContent();
+                    if (content != null) {
+                        builder.append(content);
+                    }
+                }
+            }
+            return builder.toString().getBytes(cs);
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        long total = 0L;
+        for (ForestRequestBody item : body) {
+            byte[] chunk = null;
+            if (isBinaryBody(item)) {
+                chunk = item.getByteArray();
+            } else if (item instanceof ObjectRequestBody) {
+                Object obj = ((ObjectRequestBody) item).getObject();
+                String text = encodeToString(obj);
+                if (text != null) {
+                    chunk = text.getBytes(cs);
+                }
+            } else if (item instanceof StringRequestBody) {
+                String content = ((StringRequestBody) item).getContent();
+                if (content != null) {
+                    chunk = content.getBytes(cs);
+                }
+            }
+            if (chunk != null && chunk.length > 0) {
+                total += chunk.length;
+                if (total > MAX_BYTE_ARRAY_SIZE) {
+                    throw new ForestRuntimeException(
+                            "[Forest] Encoded XML request body exceeds maximum byte[] capacity (" + MAX_BYTE_ARRAY_SIZE + " bytes)");
+                }
+                out.write(chunk, 0, chunk.length);
+            }
+        }
+        return out.toByteArray();
     }
 
     @Override

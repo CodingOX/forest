@@ -47,4 +47,9 @@ public class ForestSetCookieHeader extends SimpleHeader {
         this.cookie = cookie;
     }
 
+    @Override
+    public ForestSetCookieHeader clone(ForestHeaderMap headerMap) {
+        return new ForestSetCookieHeader(name, headerMap.hasURL, cookie != null ? cookie.clone() : null);
+    }
+
 }

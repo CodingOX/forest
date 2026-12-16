@@ -255,6 +255,21 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
     private ForestLogHandler logHandler;
 
     /**
+     * 日志处理器读写与延迟初始化互斥锁
+     */
+    private final transient Object logHandlerLock = new Object();
+
+    /**
+     * 可选的延迟日志处理器初始化回调（供 Spring/Boot/Solon 容器在依赖就绪后绑定）
+     */
+    private transient volatile Runnable logHandlerInitializer;
+
+    /**
+     * 配置实例级对象缓存（隔离需要 (ForestConfiguration) 构造参数的扩展点实例，随配置实例生命周期自然回收）
+     */
+    private final transient Map<Class<?>, Object> configBoundObjectCache = new ConcurrentHashMap<>();
+
+    /**
      * 是否缓存请求接口实例
      */
     private boolean cacheEnabled = true;
@@ -319,9 +334,84 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
     private List<Class<? extends Interceptor>> interceptors;
 
     /**
-     * 全局数据转换器表
+     * 全局数据转换器表（支持空键查询与空值移除的并发安全 Map）
      */
-    private Map<ForestDataType, ForestConverter> converterMap;
+    private volatile Map<ForestDataType, ForestConverter> converterMap = new NullSafeConverterMap();
+
+    /**
+     * 可选的延迟转换器初始化回调（供 Spring/Boot 容器在 @PostConstruct 等早期调用前按需绑定转换器）
+     */
+    private transient volatile Runnable converterInitializer;
+
+    /**
+     * 可选的延迟配置定制回调（供 Spring/Boot 容器在首次创建代理或请求前执行 ForestConfigurationCustomizer）
+     */
+    private transient volatile Runnable configurationCustomizerInitializer;
+
+    /**
+     * 框架初始化阶段由 JSONConverterSelector 自动选中的默认 JSON 转换器引用（任一显式覆写会清除此标记）
+     */
+    private transient volatile ForestJsonConverter autoSelectedJsonConverter;
+
+    /**
+     * 兼容历史 HashMap 空键/空值语义的并发安全转换器表：
+     * - get(null) / containsKey(null) / remove(null) 安全返回 null / false，不抛 NPE；
+     * - put(key, null) 转为 remove(key)，避免无 JSON 实现时 setJsonConverter(null) 在初始化阶段 NPE。
+     */
+    private static final class NullSafeConverterMap extends ConcurrentHashMap<ForestDataType, ForestConverter> {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public ForestConverter get(Object key) {
+            return key == null ? null : super.get(key);
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return key != null && super.containsKey(key);
+        }
+
+        @Override
+        public boolean containsValue(Object value) {
+            return value != null && super.containsValue(value);
+        }
+
+        @Override
+        public ForestConverter getOrDefault(Object key, ForestConverter defaultValue) {
+            return key == null ? defaultValue : super.getOrDefault(key, defaultValue);
+        }
+
+        @Override
+        public ForestConverter put(ForestDataType key, ForestConverter value) {
+            if (key == null) {
+                return null;
+            }
+            if (value == null) {
+                return super.remove(key);
+            }
+            return super.put(key, value);
+        }
+
+        @Override
+        public ForestConverter remove(Object key) {
+            return key == null ? null : super.remove(key);
+        }
+
+        @Override
+        public boolean remove(Object key, Object value) {
+            return key != null && value != null && super.remove(key, value);
+        }
+
+        @Override
+        public void putAll(Map<? extends ForestDataType, ? extends ForestConverter> m) {
+            if (m == null) {
+                return;
+            }
+            for (Map.Entry<? extends ForestDataType, ? extends ForestConverter> entry : m.entrySet()) {
+                put(entry.getKey(), entry.getValue());
+            }
+        }
+    }
 
     /**
      * 全局JSON数据转换器选择器
@@ -705,16 +795,35 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @param <T> Forest对象接口类泛型
      * @return Forest对象实例
      */
+    @SuppressWarnings("unchecked")
     public <T> T getForestObject(Class<T> clazz, boolean singleton) {
         if (singleton) {
-            return getForestObjectFactory().getObject(clazz);
+            return getForestObjectFactory().getObject(clazz, this);
         }
         try {
-            final Constructor<T> constructor = clazz.getConstructor();
+            final Constructor<T> constructor = clazz.getDeclaredConstructor();
+            constructor.setAccessible(true);
             return constructor.newInstance();
-        } catch (NoSuchMethodException | InvocationTargetException | InstantiationException | IllegalAccessException e) {
+        } catch (NoSuchMethodException noArgMissing) {
+            return DefaultObjectFactory.instantiateWithConfiguration(clazz, this, false);
+        } catch (InvocationTargetException e) {
+            final Throwable target = e.getTargetException() != null ? e.getTargetException() : e;
+            if (target instanceof ForestRuntimeException) {
+                throw (ForestRuntimeException) target;
+            }
+            throw new ForestRuntimeException(target);
+        } catch (InstantiationException | IllegalAccessException e) {
             throw new ForestRuntimeException(e);
         }
+    }
+
+    /**
+     * 获取当前配置实例专属的对象缓存（供带 {@link ForestConfiguration} 构造参数的实例隔离缓存使用）
+     *
+     * @return 配置级对象缓存 Map
+     */
+    public Map<Class<?>, Object> getConfigBoundObjectCache() {
+        return configBoundObjectCache;
     }
 
 
@@ -807,7 +916,11 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @param configuration 全局配置对象
      */
     private static void setupJSONConverter(ForestConfiguration configuration) {
-        configuration.setJsonConverter(configuration.jsonConverterSelector.select());
+        final ForestJsonConverter selected = configuration.jsonConverterSelector != null
+                ? configuration.jsonConverterSelector.select()
+                : null;
+        configuration.putConverterDirect(ForestDataType.JSON, selected);
+        configuration.autoSelectedJsonConverter = selected;
     }
 
     /**
@@ -1280,7 +1393,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (baseAddressSourceClass == null) {
             return null;
         }
-        return getForestObjectFactory().getObject(baseAddressSourceClass);
+        return getForestObjectFactory().getObject(baseAddressSourceClass, this);
     }
 
     /**
@@ -1455,22 +1568,95 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
     }
 
     /**
-     * 获取日志处理器
+     * 获取日志处理器（若挂有容器延迟初始化回调，先尝试按需绑定）
      *
      * @return 日志处理器接口实例
      */
     public ForestLogHandler getLogHandler() {
+        final Runnable initializer = this.logHandlerInitializer;
+        if (initializer != null) {
+            initializer.run();
+        }
         return logHandler;
     }
 
     /**
-     * 设置日志处理器
+     * 直接获取当前日志处理器（不触发延迟初始化回调），仅供容器监听器内部检查使用
+     *
+     * @return 日志处理器接口实例
+     */
+    public ForestLogHandler getLogHandlerDirect() {
+        return logHandler;
+    }
+
+    /**
+     * 获取延迟日志处理器初始化回调
+     *
+     * @return 初始化回调，未配置或已完成时为 {@code null}
+     */
+    public Runnable getLogHandlerInitializer() {
+        return logHandlerInitializer;
+    }
+
+    /**
+     * 设置延迟日志处理器初始化回调（传入 {@code null} 可解除引用防容器泄漏）
+     *
+     * @param logHandlerInitializer 延迟初始化回调
+     * @return 当前ForestConfiguration实例
+     */
+    public ForestConfiguration setLogHandlerInitializer(Runnable logHandlerInitializer) {
+        synchronized (logHandlerLock) {
+            this.logHandlerInitializer = logHandlerInitializer;
+        }
+        return this;
+    }
+
+    /**
+     * 在互斥锁内原子发布容器解析得到的日志处理器：
+     * 仅当 {@link #logHandlerInitializer} 仍有效（未被显式 {@link #setLogHandler(ForestLogHandler)} 抢先覆写）时才更新并置空回调。
+     *
+     * @param resolvedHandler 容器解析出的日志处理器
+     * @return 若成功发布返回 {@code true}；若已被用户编程式覆写而跳过返回 {@code false}
+     */
+    public boolean applyResolvedLogHandler(ForestLogHandler resolvedHandler) {
+        synchronized (logHandlerLock) {
+            if (this.logHandlerInitializer == null) {
+                return false;
+            }
+            if (resolvedHandler != null) {
+                this.logHandler = resolvedHandler;
+            }
+            this.logHandlerInitializer = null;
+            return true;
+        }
+    }
+
+    /**
+     * 直接设置日志处理器（不改变 {@link #logHandlerInitializer} 状态），仅供内部使用
+     *
+     * @param logHandler 日志处理器接口实例
+     * @return 当前ForestConfiguration实例
+     */
+    public ForestConfiguration setLogHandlerDirect(ForestLogHandler logHandler) {
+        synchronized (logHandlerLock) {
+            this.logHandler = logHandler;
+        }
+        return this;
+    }
+
+    /**
+     * 设置日志处理器（传入非空处理器时同步清除延迟绑定回调，防止后续容器事件覆写用户编程式配置）
      *
      * @param logHandler 日志处理器接口实例
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setLogHandler(ForestLogHandler logHandler) {
-        this.logHandler = logHandler;
+        synchronized (logHandlerLock) {
+            this.logHandler = logHandler;
+            if (logHandler != null) {
+                this.logHandlerInitializer = null;
+            }
+        }
         return this;
     }
 
@@ -1536,9 +1722,9 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
 
     public RejectedExecutionHandler getAsyncRejectPolicy() {
         if (asyncRejectPolicyClass == null) {
-            return getForestObjectFactory().getObject(RejectedExecutionHandler.class);
+            return getForestObjectFactory().getObject(RejectedExecutionHandler.class, this);
         }
-        return getForestObjectFactory().getObject(asyncRejectPolicyClass);
+        return getForestObjectFactory().getObject(asyncRejectPolicyClass, this);
     }
 
     /**
@@ -1570,7 +1756,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (retryWhenClass == null) {
             return null;
         }
-        return getForestObjectFactory().getObject(retryWhenClass);
+        return getForestObjectFactory().getObject(retryWhenClass, this);
     }
 
     /**
@@ -1593,7 +1779,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (successWhenClass == null) {
             return null;
         }
-        return getForestObjectFactory().getObject(successWhenClass);
+        return getForestObjectFactory().getObject(successWhenClass, this);
     }
 
     /**
@@ -1634,7 +1820,8 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setJsonConverter(ForestJsonConverter converter) {
-        getConverterMap().put(ForestDataType.JSON, converter);
+        this.autoSelectedJsonConverter = null;
+        putConverterDirect(ForestDataType.JSON, converter);
         return this;
     }
 
@@ -1648,6 +1835,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (jsonConverter == null) {
             throw new ForestRuntimeException("JSON converter cannot be found. Please check your classpath if there is the JSON framework, eg. Jackson (>= 2.9.10), Gson or Fastjson (>= 1.2.48), in the dependencies of your project.");
         }
+        checkDefaultJsonConverterMultiImplWarning();
         return jsonConverter;
     }
 
@@ -1658,7 +1846,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setXmlConverter(ForestXmlConverter converter) {
-        getConverterMap().put(ForestDataType.XML, converter);
+        putConverterDirect(ForestDataType.XML, converter);
         return this;
     }
 
@@ -1678,7 +1866,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setProtobufConverter(ForestProtobufConverter converter) {
-        getConverterMap().put(ForestDataType.PROTOBUF, converter);
+        putConverterDirect(ForestDataType.PROTOBUF, converter);
         return this;
     }
 
@@ -1703,7 +1891,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     private ForestConfiguration setTextConverter(ForestConverter converter) {
-        getConverterMap().put(ForestDataType.TEXT, converter);
+        putConverterDirect(ForestDataType.TEXT, converter);
         return this;
     }
 
@@ -1725,6 +1913,7 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 动态代理工厂
      */
     public <T> ProxyFactory<T> getProxyFactory(Class<T> clazz) {
+        ensureConfigurationCustomized();
         return (ProxyFactory<T>) CLIENT_PROXY_FACTORY_CACHE
                 .computeIfAbsent(clazz, cls -> new ProxyFactory<T>(this, (Class<T>) cls));
     }
@@ -2041,7 +2230,8 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
                 if (backendClientCache == null) {
                     final Duration expireTime = getBackendClientCacheExpireTime();
                     if (expireTime != null) {
-                        backendClientCache = new ForestCache<>(getBackendClientCacheMaxSize(), expireTime.getNano(), TimeUnit.NANOSECONDS);
+                        // 使用 Duration 构造器按总毫秒计算过期时间，修复 getNano() 导致整秒 Duration 过期时间为 0 的问题
+                        backendClientCache = new ForestCache<>(getBackendClientCacheMaxSize(), expireTime);
                     } else {
                         backendClientCache = new ForestCache<>(getBackendClientCacheMaxSize(), 6, TimeUnit.HOURS);
                     }
@@ -2113,19 +2303,101 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (converter == null) {
             throw new ForestRuntimeException("Can not found converter for type " + dataType.getName());
         }
+        if (dataType == ForestDataType.JSON) {
+            checkDefaultJsonConverterMultiImplWarning();
+        }
         return converter;
     }
 
     /**
-     * 获取全局数据转换器表
+     * 若尚未完成显式转换器绑定与配置定制，则不告警；当全部容器初始化完成且仍实际使用框架自动探测的默认 JSON 转换器时，
+     * 检查类路径是否存在多 JSON 库共存并输出一次性 WARN。
+     */
+    public void checkDefaultJsonConverterMultiImplWarning() {
+        final ForestJsonConverter selected = this.autoSelectedJsonConverter;
+        if (selected == null
+                || this.converterInitializer != null
+                || this.configurationCustomizerInitializer != null) {
+            return;
+        }
+        final ForestConverter active = getConverterMapDirect().get(ForestDataType.JSON);
+        this.autoSelectedJsonConverter = null;
+        if (active == selected && this.jsonConverterSelector != null) {
+            this.jsonConverterSelector.warnIfMultipleAvailable(selected);
+        }
+    }
+
+    /**
+     * 获取配置定制延迟回调
+     */
+    public Runnable getConfigurationCustomizerInitializer() {
+        return configurationCustomizerInitializer;
+    }
+
+    /**
+     * 设置配置定制延迟回调（传入 {@code null} 可解除引用防容器泄漏）
+     */
+    public ForestConfiguration setConfigurationCustomizerInitializer(Runnable configurationCustomizerInitializer) {
+        this.configurationCustomizerInitializer = configurationCustomizerInitializer;
+        return this;
+    }
+
+    private void ensureConfigurationCustomized() {
+        final Runnable initializer = this.configurationCustomizerInitializer;
+        if (initializer != null) {
+            initializer.run();
+        }
+    }
+
+    /**
+     * 获取延迟转换器初始化回调
+     */
+    public Runnable getConverterInitializer() {
+        return converterInitializer;
+    }
+
+    /**
+     * 设置延迟转换器初始化回调（如 Spring/Boot 容器按需绑定回调），传 {@code null} 可解除引用防容器泄漏
+     */
+    public ForestConfiguration setConverterInitializer(Runnable converterInitializer) {
+        this.converterInitializer = converterInitializer;
+        return this;
+    }
+
+    /**
+     * 直接获取底层转换器表（不触发懒初始化回调），仅供内部注册阶段使用
+     */
+    public Map<ForestDataType, ForestConverter> getConverterMapDirect() {
+        Map<ForestDataType, ForestConverter> map = this.converterMap;
+        if (map == null) {
+            map = new NullSafeConverterMap();
+            this.converterMap = map;
+        }
+        return map;
+    }
+
+    /**
+     * 直接写入单个转换器（不触发懒初始化回调），仅供容器注册/内部初始化使用
+     */
+    public ForestConfiguration putConverterDirect(ForestDataType dataType, ForestConverter converter) {
+        if (dataType == ForestDataType.JSON) {
+            this.autoSelectedJsonConverter = null;
+        }
+        getConverterMapDirect().put(dataType, converter);
+        return this;
+    }
+
+    /**
+     * 获取全局数据转换器表（若挂有容器延迟初始化回调，先确保完成当前可用转换器绑定）
      *
      * @return 数据转换器表
      */
     public Map<ForestDataType, ForestConverter> getConverterMap() {
-        if (converterMap == null) {
-            converterMap = new HashMap<>();
+        final Runnable initializer = this.converterInitializer;
+        if (initializer != null) {
+            initializer.run();
         }
-        return converterMap;
+        return getConverterMapDirect();
     }
 
     /**
@@ -2135,7 +2407,16 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
      * @return 当前ForestConfiguration实例
      */
     public ForestConfiguration setConverterMap(Map<ForestDataType, ForestConverter> converterMap) {
-        this.converterMap = converterMap;
+        this.autoSelectedJsonConverter = null;
+        if (converterMap == null) {
+            this.converterMap = new NullSafeConverterMap();
+        } else if (converterMap instanceof NullSafeConverterMap) {
+            this.converterMap = converterMap;
+        } else {
+            final NullSafeConverterMap wrapped = new NullSafeConverterMap();
+            wrapped.putAll(converterMap);
+            this.converterMap = wrapped;
+        }
         return this;
     }
 
@@ -2149,10 +2430,14 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
         if (converterMap == null) {
             return this;
         }
+        if (converterMap.containsKey(ForestDataType.JSON)) {
+            this.autoSelectedJsonConverter = null;
+        }
+        final Map<ForestDataType, ForestConverter> target = getConverterMapDirect();
         for (Map.Entry<ForestDataType, ForestConverter> entry : converterMap.entrySet()) {
             ForestDataType dataType = entry.getKey();
             ForestConverter converter = entry.getValue();
-            this.converterMap.put(dataType, converter);
+            target.put(dataType, converter);
         }
         return this;
     }
@@ -2296,17 +2581,10 @@ public class ForestConfiguration extends AbstractVariableScope<ForestConfigurati
 
 
     private <R> ForestRequest<R> createRequest(Class<R> clazz) {
+        ensureConfigurationCustomized();
         final ForestRequest<R> request = new ForestRequest<>(this);
         request.setBackend(getBackend());
-        if (timeout != null && timeout >= 0) {
-            request.setTimeout(timeout);
-        }
-        if (connectTimeout != null && connectTimeout >= 0) {
-            request.setConnectTimeout(connectTimeout);
-        }
-        if (readTimeout != null && readTimeout >= 0) {
-            request.setReadTimeout(readTimeout);
-        }
+        // 不再提前将全局 timeout/connectTimeout/readTimeout 复制进请求自身字段，确保编程式 request.setTimeout(...) 优先级不被全局专项超时遮蔽
         if (maxRetryCount != null) {
             request.setMaxRetryCount(maxRetryCount);
         }

@@ -1,6 +1,7 @@
 package com.dtflys.forest.http.body;
 
 import com.dtflys.forest.http.ForestRequestBody;
+import com.dtflys.forest.reflection.ConstantVariable;
 import com.dtflys.forest.reflection.ForestVariable;
 
 import java.io.File;
@@ -60,7 +61,8 @@ public abstract class RequestBodyBuilder<T, B extends ForestRequestBody, D exten
             if (data == null) {
                 return null;
             }
-            final StringRequestBody body = new StringRequestBody(ForestVariable.create(data));
+            // 方法入参及经 Filter 转换后的运行时字符串属于业务负载，按 ConstantVariable 原始透传，禁止二次模板编译
+            final StringRequestBody body = new StringRequestBody(new ConstantVariable(data));
             body.setDefaultValue(defaultValue);
             return body;
         }

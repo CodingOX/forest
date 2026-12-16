@@ -1,0 +1,6 @@
+forest:
+  bean-id: issue35SolonCfg
+  log-handler: com.dtflys.forest.solon.test.issue35.SolonDiLogHandler
+demo:
+  solon:
+    prefix: solon-yaml-injected

@@ -150,16 +150,134 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
 
     @Override
     protected Integer getPortWithoutBaseURL() {
-        final Integer portInt = ForestVariable.getIntegerValue(port, request);
-        if (URLUtils.isNotNonePort(portInt)) {
-            return portInt;
+        // 本实例显式设置的端口（含 setAddress(..., true) 显式重置为 -1）不得回退到模板旧端口
+        if (port != null) {
+            final Integer portInt = ForestVariable.getIntegerValue(port, request);
+            return URLUtils.isNotNonePort(portInt) ? portInt : -1;
         }
         final ForestURL url = checkAndRefreshURL();
-        final Integer renderedPort = ForestVariable.getIntegerValue(url.port, request);
-        if (URLUtils.isNotNonePort(renderedPort)) {
-            return renderedPort;
+        if (url != null) {
+            final Integer renderedPort = ForestVariable.getIntegerValue(url.port, request);
+            if (URLUtils.isNotNonePort(renderedPort)) {
+                return renderedPort;
+            }
         }
         return null;
+    }
+
+    @Override
+    public String getScheme() {
+        final String ownScheme = ForestVariable.getStringValue(this.scheme, request);
+        if (StringUtils.isNotEmpty(ownScheme)) {
+            return normalizeScheme(ownScheme);
+        }
+        // 与 getHost()/getUserInfo() 保持一致：未强制覆盖 host 时，方法级 address 优先于模板渲染出的 scheme
+        if (address != null && StringUtils.isEmpty(ForestVariable.getStringValue(this.host, request))) {
+            final String addressScheme = address.getScheme();
+            if (StringUtils.isNotEmpty(addressScheme)) {
+                return normalizeScheme(addressScheme);
+            }
+        }
+        final ForestURL url = checkAndRefreshURL();
+        if (url != null) {
+            final String renderedScheme = ForestVariable.getStringValue(url.scheme, request);
+            if (StringUtils.isNotEmpty(renderedScheme)) {
+                return normalizeScheme(renderedScheme);
+            }
+        }
+        if (address != null) {
+            final String addressScheme = address.getScheme();
+            if (StringUtils.isNotEmpty(addressScheme)) {
+                return normalizeScheme(addressScheme);
+            }
+        }
+        if (baseURL != null) {
+            final String baseScheme = baseURL.getScheme();
+            if (StringUtils.isNotEmpty(baseScheme)) {
+                return normalizeScheme(baseScheme);
+            }
+        }
+        if (baseAddress != null) {
+            final String baseAddressScheme = baseAddress.getScheme();
+            if (StringUtils.isNotEmpty(baseAddressScheme)) {
+                return normalizeScheme(baseAddressScheme);
+            }
+        }
+        if (mergedURL != null) {
+            final String mergedScheme = mergedURL.getScheme();
+            if (StringUtils.isNotEmpty(mergedScheme)) {
+                return normalizeScheme(mergedScheme);
+            }
+        }
+        return normalizeScheme(null);
+    }
+
+    @Override
+    public int getPort() {
+        // 1) 显式设置在本实例的端口（含 setAddress(..., true) 显式重置为 -1）优先级最高
+        if (this.port != null) {
+            final Integer ownPort = ForestVariable.getIntegerValue(this.port, request);
+            if (URLUtils.isNotNonePort(ownPort)) {
+                return normalizePort(ownPort, isSSL());
+            }
+            if (ownPort != null && ownPort == -1) {
+                return normalizePort(-1, isSSL());
+            }
+        }
+        final String ownScheme = ForestVariable.getStringValue(this.scheme, request);
+        final String ownHost = ForestVariable.getStringValue(this.host, request);
+        if (StringUtils.isNotEmpty(ownScheme) && StringUtils.isNotEmpty(ownHost)) {
+            return normalizePort(-1, isSSL());
+        }
+        // 2) 方法级 @Address（非强制 setAddress(addr, false)）与 getHost()/getUserInfo()/getScheme() 对齐，优先于模板 URL
+        if (address != null && StringUtils.isEmpty(ownHost)) {
+            final int addressPort = address.getPort();
+            if (URLUtils.isNotNonePort(addressPort)) {
+                return normalizePort(addressPort, isSSL());
+            }
+            if (StringUtils.isNotEmpty(address.getHost()) || StringUtils.isNotEmpty(address.getScheme())) {
+                return normalizePort(-1, isSSL());
+            }
+        }
+        // 3) 模板渲染出的动态 URL（守护 #11：完整动态 URL 省略端口时不继承接口 baseAddress 端口）
+        final ForestURL url = checkAndRefreshURL();
+        if (url != null) {
+            final Integer renderedPort = ForestVariable.getIntegerValue(url.port, request);
+            if (URLUtils.isNotNonePort(renderedPort)) {
+                return normalizePort(renderedPort, isSSL());
+            }
+            final String renderedScheme = ForestVariable.getStringValue(url.scheme, request);
+            final String renderedHost = ForestVariable.getStringValue(url.host, request);
+            if (StringUtils.isNotEmpty(renderedScheme) && StringUtils.isNotEmpty(renderedHost)) {
+                return normalizePort(-1, isSSL());
+            }
+        }
+        // 4) 兜底回退链路：address -> baseURL -> baseAddress -> mergedURL
+        if (address != null) {
+            final int addressPort = address.getPort();
+            if (URLUtils.isNotNonePort(addressPort)) {
+                return normalizePort(addressPort, isSSL());
+            }
+        }
+        if (baseURL != null) {
+            final int basePort = baseURL.getPort();
+            if (URLUtils.isNotNonePort(basePort)) {
+                return basePort;
+            }
+        }
+        if (baseAddress != null) {
+            final int baseAddressPort = baseAddress.getPort();
+            if (URLUtils.isNotNonePort(baseAddressPort)) {
+                return normalizePort(baseAddressPort, isSSL());
+            }
+        }
+        if (mergedURL != null) {
+            final int mergedPort = mergedURL.getPort();
+            if (URLUtils.isNotNonePort(mergedPort)) {
+                return normalizePort(mergedPort, isSSL());
+            }
+        }
+        return normalizePort(-1, isSSL());
     }
 
 
@@ -261,7 +379,7 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
     public ForestDynamicURL clone(ForestRequest newRequest) {
         ForestDynamicURL clone = new ForestDynamicURL(template);
         clone.request = newRequest;
-        clone.mergedURL = mergedURL == null ? null : this.mergedURL;
+        clone.mergedURL = mergedURL == null ? null : mergedURL.clone(newRequest);
         clone.baseURL = baseURL == null ? null : baseURL.clone(newRequest);
         clone.address = address;
         clone.baseAddress = baseAddress;
@@ -271,6 +389,9 @@ public class ForestDynamicURL extends ForestURL implements MappingListener {
         clone.port = port;
         clone.userInfo = userInfo;
         clone.basePath = basePath;
+        clone.path = path;
+        clone.ref = ref;
+        clone.ssl = ssl;
         clone.clear();
         return clone;
 

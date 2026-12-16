@@ -32,9 +32,13 @@ import com.dtflys.forest.utils.ForestDataType;
 import com.dtflys.forest.utils.ReflectUtils;
 import com.dtflys.forest.utils.StringUtils;
 import com.google.gson.*;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.StringReader;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.math.BigDecimal;
@@ -287,6 +291,21 @@ public class ForestGsonConverter implements ForestJsonConverter {
     public String convertToJson(final Object obj, final Type type) {
         final Gson gson = getGson();
         return gson.toJson(obj, type);
+    }
+
+    @Override
+    public boolean isStrictValidJson(final String source) {
+        if (StringUtils.isBlank(source)) {
+            return false;
+        }
+        try (JsonReader reader = new JsonReader(new StringReader(source))) {
+            // 显式关闭 Gson 默认 lenient 宽松模式，拒绝 "[INFO]"、无引号键名或尾部脏字符等非 RFC 8259 文本
+            reader.setLenient(false);
+            reader.skipValue();
+            return reader.peek() == JsonToken.END_DOCUMENT;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     @Override

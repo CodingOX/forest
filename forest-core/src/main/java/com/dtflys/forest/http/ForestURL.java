@@ -319,8 +319,8 @@ public class ForestURL implements MappingListener {
             }
         }
         if (mergedURL != null) {
-            mergedURL.ssl = ssl;
-            final String mergedScheme = mergedURL.getSchemeWithoutBaseURL();
+            // 递归解析合并链上已生效的协议，且不再用子相对 URL 的 ssl 标志覆写 mergedURL.ssl
+            final String mergedScheme = mergedURL.getScheme();
             if (StringUtils.isNotEmpty(mergedScheme)) {
                 return normalizeScheme(mergedScheme);
             }
@@ -459,12 +459,16 @@ public class ForestURL implements MappingListener {
     /**
      * 判断低优先级的 baseAddress（接口级 @Address 或全局 baseAddress）是否已被更高优先级的显式端点覆盖：
      * 1) 请求自身已同时指定 scheme 与 host（完整 URL）；
-     * 2) baseAddress 带主机信息，但接口级 @BaseRequest(baseURL) 已声明更高优先级的主机。
+     * 2) 方法级 @Address（address）已显式切换主机；
+     * 3) baseAddress 带主机信息，但接口级 @BaseRequest(baseURL) 已声明更高优先级的主机。
      */
     protected boolean isBaseAddressOverridden() {
         final String schemeStr = getSchemeWithoutBaseURL();
         final String hostStr = getHostWithoutBaseURL();
         if (StringUtils.isNotEmpty(schemeStr) && StringUtils.isNotEmpty(hostStr)) {
+            return true;
+        }
+        if (address != null && StringUtils.isNotEmpty(address.getHost())) {
             return true;
         }
         return baseAddress != null
@@ -476,20 +480,27 @@ public class ForestURL implements MappingListener {
     public int getPort() {
         final Integer portInt = getPortWithoutBaseURL();
         if (URLUtils.isNotNonePort(portInt)) {
-            return normalizePort(portInt, ssl);
+            return normalizePort(portInt, isSSL());
         }
         final String schemeStr = getSchemeWithoutBaseURL();
         final String hostStr = getHostWithoutBaseURL();
-        // 仅当请求自身同时指定了 scheme 与 host（完整 URL 省略端口）时才按协议默认端口返回，
-        // 避免仅调用 url.setScheme(...) 时误将继承自 baseAddress / baseURL 的非默认端口重置为 80/443
+        // 1) 请求自身同时指定 scheme 与 host（完整 URL 省略端口），或经 setAddress(..., true) 显式重置端口为 -1 且含 host 时走协议默认端口；
+        // 2) 仅单独调用 url.setScheme("https")（port==null 且 host==null）时仍保留继承 baseAddress / baseURL 非默认端口的 #11 契约
         if (StringUtils.isNotEmpty(schemeStr) && StringUtils.isNotEmpty(hostStr)) {
-            return normalizePort(portInt, ssl);
+            return normalizePort(portInt, isSSL());
+        }
+        if (portInt != null && portInt == -1 && StringUtils.isNotEmpty(hostStr)) {
+            return normalizePort(portInt, isSSL());
         }
 
         if (address != null) {
             int addressPort = address.getPort();
             if (URLUtils.isNotNonePort(addressPort)) {
-                return normalizePort(addressPort, ssl);
+                return normalizePort(addressPort, isSSL());
+            }
+            // 非强制方法级 @Address 显式切换了 host 或 scheme 但未指定端口（-1）时，阻断回退 baseURL/baseAddress 泄漏旧端口
+            if (StringUtils.isNotEmpty(address.getHost()) || StringUtils.isNotEmpty(address.getScheme())) {
+                return normalizePort(-1, isSSL());
             }
         }
         if (baseURL != null) {
@@ -502,16 +513,17 @@ public class ForestURL implements MappingListener {
         if (baseAddress != null) {
             final int baseAddressPort = baseAddress.getPort();
             if (URLUtils.isNotNonePort(baseAddressPort)) {
-                return normalizePort(baseAddressPort, ssl);
+                return normalizePort(baseAddressPort, isSSL());
             }
         }
         if (mergedURL != null) {
-            final Integer mergedPort = mergedURL.getPortWithoutBaseURL();
+            // 递归解析合并链上已生效的端口，避免多跳相对路径重定向在第二跳丢失非默认端口
+            final int mergedPort = mergedURL.getPort();
             if (URLUtils.isNotNonePort(mergedPort)) {
-                return normalizePort(mergedPort, ssl);
+                return normalizePort(mergedPort, isSSL());
             }
         }
-        return normalizePort(portInt, ssl);
+        return normalizePort(portInt, isSSL());
     }
 
     public ForestURL setPort(Integer port) {
@@ -900,22 +912,29 @@ public class ForestURL implements MappingListener {
      */
     public ForestURL setAddress(ForestAddress address, boolean forced) {
         if (forced && address != null) {
-            if (StringUtils.isNotEmpty(address.getScheme())) {
+            final boolean hasNewScheme = StringUtils.isNotEmpty(address.getScheme());
+            final boolean hasNewHost = StringUtils.isNotEmpty(address.getHost());
+            if (hasNewScheme) {
                 this.scheme = ForestVariable.create(address.getScheme());
                 refreshSSL(address.getScheme());
             }
-            if (StringUtils.isNotEmpty(address.getHost())) {
+            if (hasNewHost) {
                 this.host = ForestVariable.create(address.getHost());
             }
             if (URLUtils.isNotNonePort(address.getPort())) {
                 this.port = ForestVariable.create(address.getPort());
+            } else if (hasNewScheme) {
+                // 强制切换协议（如 http:8080 -> https）且新地址未指定自定义端口（-1）时，显式重置端口为 -1（走目标协议默认 80/443）；
+                // 仅切换 host 且 port == -1（如 request.address("2.2.2.2", -1)）遵循既有 TestRequest.testAddress 契约保留原显式端口
+                this.port = ForestVariable.create(-1);
             }
             if (StringUtils.isNotEmpty(address.getBasePath())) {
                 this.basePath = address.getBasePath();
             }
-            needUrlRegenerate();
         }
         this.address = address;
+        // 无论是否 forced，地址变更都会影响后续 getHost/getPort/getScheme，必须失效 URL 字符串缓存
+        needUrlRegenerate();
         return this;
     }
 
@@ -937,7 +956,7 @@ public class ForestURL implements MappingListener {
 //        ForestVariable newPath = this.path == null ? url.path : this.path;
 //        ForestVariable newRef = this.ref == null ? url.ref : this.ref;
 //        return new ForestURL(newSchema, newUserInfo, newHost, newPort, newPath, newRef);
-        url.mergedURL = null;
+        // 保留原 url.mergedURL 链不被破坏，确保多跳相对 URL 合并仍可追溯上游端口与协议
         final ForestURL newURL = new ForestURL(url, this.scheme, this.userInfo, this.host, this.port, this.path, this.ref);
         newURL.query = this.query;
         return newURL;
@@ -1112,7 +1131,7 @@ public class ForestURL implements MappingListener {
     public ForestURL clone(ForestRequest newRequest) {
         ForestURL clone = new ForestURL();
         clone.request = newRequest;
-        clone.mergedURL = mergedURL == null ? null : this.mergedURL;
+        clone.mergedURL = mergedURL == null ? null : mergedURL.clone(newRequest);
         clone.baseURL = baseURL == null ? null : baseURL.clone(newRequest);
         clone.address = address;
         clone.baseAddress = baseAddress;
@@ -1122,6 +1141,9 @@ public class ForestURL implements MappingListener {
         clone.port = port;
         clone.userInfo = userInfo;
         clone.basePath = basePath;
+        clone.path = path;
+        clone.ref = ref;
+        clone.ssl = ssl;
         return clone;
     }
 }

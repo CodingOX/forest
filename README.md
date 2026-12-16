@@ -43,7 +43,7 @@ Forest 是一个高层、极简的声明式 Java HTTP 客户端框架。相比�
    - **每一笔代码变更均经过维护者的人工 Review** 与 GitHub Actions CI 自动化验证，确保改动边界清晰、行为可预期、质量可控。
 3. **开放协作，欢迎 Issue 与 PR**
    - 非常欢迎社区开发者提交 [Issue](https://github.com/CodingOX/forest/issues)（Bug 反馈、Spring 3/4 兼容问题、功能建议）或直接发起 [Pull Request](https://github.com/CodingOX/forest/pulls) 一起共建！
-   - 版本变更记录详见 [CHANGELOG.md](CHANGELOG.md)，后续规划（`v1.9.0` / `v2.0.0`）公开追踪于 [GitHub Milestones](https://github.com/CodingOX/forest/milestones)。
+   - 版本变更记录详见 [CHANGELOG.md](CHANGELOG.md)，后续规划（`v2.0.0`）公开追踪于 [GitHub Milestones](https://github.com/CodingOX/forest/milestones)。
 
 ---
 

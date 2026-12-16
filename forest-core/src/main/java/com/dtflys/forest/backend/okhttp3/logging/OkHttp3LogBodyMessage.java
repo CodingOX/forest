@@ -1,6 +1,10 @@
 package com.dtflys.forest.backend.okhttp3.logging;
 
 import com.dtflys.forest.backend.ContentType;
+import com.dtflys.forest.backend.okhttp3.body.OkHttpMultipartBody;
+import com.dtflys.forest.backend.okhttp3.body.OkHttpOneShotMultipartBody;
+import com.dtflys.forest.backend.okhttp3.body.OkHttpProgressBinaryBody;
+import com.dtflys.forest.backend.okhttp3.body.OkHttpTextPartBody;
 import com.dtflys.forest.exceptions.ForestRuntimeException;
 import com.dtflys.forest.logging.LogBodyMessage;
 import okhttp3.MediaType;
@@ -28,10 +32,25 @@ import java.util.List;
  */
 public class OkHttp3LogBodyMessage implements LogBodyMessage {
 
+    /**
+     * 表单文本字段日志最大输出字符数（64 KiB），避免超大文本字段污染日志或撑爆内存
+     */
+    private static final int MAX_TEXT_PART_LOG_LENGTH = 64 * 1024;
+
     private final RequestBody requestBody;
 
     public OkHttp3LogBodyMessage(RequestBody requestBody) {
         this.requestBody = requestBody;
+    }
+
+    private static String formatTextPartForLog(final String rawText) {
+        if (rawText == null) {
+            return "";
+        }
+        final boolean truncated = rawText.length() > MAX_TEXT_PART_LOG_LENGTH;
+        final String preview = truncated ? rawText.substring(0, MAX_TEXT_PART_LOG_LENGTH) : rawText;
+        final String normalized = preview.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n");
+        return truncated ? normalized + "...(truncated)" : normalized;
     }
 
     private String getLogContentForStringBody(RequestBody requestBody) {
@@ -40,17 +59,20 @@ public class OkHttp3LogBodyMessage implements LogBodyMessage {
         final BufferedSink bufferedSink = Okio.buffer(sink);
         try {
             requestBody.writeTo(bufferedSink);
-        } catch (IOException e) {
-            e.printStackTrace();
+        } catch (IOException ignored) {
+            return null;
         } finally {
             try {
                 bufferedSink.close();
-            } catch (IOException e) {
-                e.printStackTrace();
+            } catch (IOException ignored) {
             }
         }
+        final MediaType mediaType = requestBody.contentType();
+        final java.nio.charset.Charset charset = mediaType != null && mediaType.charset() != null
+                ? mediaType.charset()
+                : StandardCharsets.UTF_8;
         final InputStream inputStream = new ByteArrayInputStream(out.toByteArray());
-        final BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8));
+        final BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream, charset));
         final StringBuilder builder = new StringBuilder();
         String line;
         try {
@@ -65,8 +87,7 @@ public class OkHttp3LogBodyMessage implements LogBodyMessage {
                 }
             }
             return builder.toString();
-        } catch (IOException ex) {
-            ex.printStackTrace();
+        } catch (IOException ignored) {
         }
         return null;
     }
@@ -77,15 +98,28 @@ public class OkHttp3LogBodyMessage implements LogBodyMessage {
         if (requestBody == null) {
             return null;
         }
-        final MediaType mediaType = requestBody.contentType();
+        final RequestBody effectiveBody = requestBody instanceof OkHttpOneShotMultipartBody
+                ? ((OkHttpOneShotMultipartBody) requestBody).getDelegate()
+                : requestBody;
+        // 对上传进度包装体及非 Multipart 的一次性流请求体直接输出长度，严禁在日志阶段调用 writeTo 触发重放或误发进度
+        if (effectiveBody instanceof OkHttpProgressBinaryBody
+                || effectiveBody instanceof OkHttpMultipartBody
+                || (!(effectiveBody instanceof MultipartBody) && effectiveBody.isOneShot())) {
+            try {
+                return "[Binary length=" + effectiveBody.contentLength() + "]";
+            } catch (IOException e) {
+                throw new ForestRuntimeException(e);
+            }
+        }
+        final MediaType mediaType = effectiveBody.contentType();
         if (mediaType == null) {
-            return getLogContentForStringBody(this.requestBody);
+            return getLogContentForStringBody(effectiveBody);
         }
         final ContentType contentType = new ContentType(mediaType.toString(), StandardCharsets.UTF_8);
-        if (contentType.isMultipart()) {
+        if (contentType.isMultipart() && effectiveBody instanceof MultipartBody) {
             final StringBuilder builder = new StringBuilder();
             try {
-                final MultipartBody multipartBody = (MultipartBody) requestBody;
+                final MultipartBody multipartBody = (MultipartBody) effectiveBody;
                 final String boundary = multipartBody.boundary();
                 Long contentLength = null;
                 try {
@@ -107,13 +141,13 @@ public class OkHttp3LogBodyMessage implements LogBodyMessage {
                             : null;
                     builder.append("\n             -- [")
                             .append(disposition != null && !disposition.isEmpty() ? disposition.get(0) : "");
-                    final MediaType partMediaType = partBody.contentType();
-                    if (partMediaType == null) {
+                    // 严格白名单：仅直接读取框架创建的 OkHttpTextPartBody 内存文本，绝不对未知/文件/流式 part 调用 writeTo()
+                    if (partBody instanceof OkHttpTextPartBody) {
                         builder.append("; content-type=\"")
                                 .append(partBody.contentType())
                                 .append("\"");
                         builder.append("; value=\"")
-                                .append(getLogContentForStringBody(partBody))
+                                .append(formatTextPartForLog(((OkHttpTextPartBody) partBody).getText()))
                                 .append("\"]");
                     } else {
                         Long length = null;
@@ -135,11 +169,11 @@ public class OkHttp3LogBodyMessage implements LogBodyMessage {
             return builder.toString();
         } else if (contentType.isBinary()) {
             try {
-                return "[Binary length=" + requestBody.contentLength() + "]";
+                return "[Binary length=" + effectiveBody.contentLength() + "]";
             } catch (IOException e) {
                 throw new ForestRuntimeException(e);
             }
         }
-        return getLogContentForStringBody(this.requestBody);
+        return getLogContentForStringBody(effectiveBody);
     }
 }
